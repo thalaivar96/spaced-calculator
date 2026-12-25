@@ -1,4 +1,4 @@
-// Exact decimal arithmetic engine backed by BigInt.
+// Exact decimal arithmetic & real-time expression engine backed by BigInt.
 // Zero eval(), zero raw IEEE-754 float artifacts (0.1 + 0.2 === "0.3").
 
 export const OPERATORS = Object.freeze({
@@ -13,15 +13,21 @@ export const MAX_INPUT_DIGITS = 16;
 export const MAX_RESULT_FRACTION = 12;
 const DIV_PRECISION = 14;
 
-/**
- * Normalize an ASCII operator symbol to display operator token.
- */
 export function normalizeOperator(op) {
   if (op === '+' || op === OPERATORS.ADD) return OPERATORS.ADD;
   if (op === '-' || op === OPERATORS.SUB) return OPERATORS.SUB;
   if (op === '*' || op === 'x' || op === 'X' || op === OPERATORS.MUL) return OPERATORS.MUL;
   if (op === '/' || op === OPERATORS.DIV) return OPERATORS.DIV;
   return null;
+}
+
+export function isOperatorToken(tok) {
+  return (
+    tok === OPERATORS.ADD ||
+    tok === OPERATORS.SUB ||
+    tok === OPERATORS.MUL ||
+    tok === OPERATORS.DIV
+  );
 }
 
 /**
@@ -58,9 +64,6 @@ function parseDecimal(raw) {
   return { coeff: sign * BigInt(digits), scale };
 }
 
-/**
- * Convert { coeff: BigInt, scale: number } into a normalized plain decimal string.
- */
 function formatDecimal({ coeff, scale }, maxFraction = MAX_RESULT_FRACTION) {
   if (coeff === 0n) return '0';
 
@@ -68,7 +71,6 @@ function formatDecimal({ coeff, scale }, maxFraction = MAX_RESULT_FRACTION) {
   let absCoeff = neg ? -coeff : coeff;
   let s = scale;
 
-  // Round half away from zero when fractional digits exceed maxFraction.
   if (s > maxFraction) {
     const drop = s - maxFraction;
     const factor = 10n ** BigInt(drop);
@@ -79,13 +81,12 @@ function formatDecimal({ coeff, scale }, maxFraction = MAX_RESULT_FRACTION) {
 
   if (absCoeff === 0n) return '0';
 
-  // Trim trailing fractional zeros.
   while (s > 0 && absCoeff % 10n === 0n) {
     absCoeff /= 10n;
     s -= 1;
   }
 
-  let digits = absCoeff.toString();
+  const digits = absCoeff.toString();
   let result;
   if (s === 0) {
     result = digits;
@@ -99,13 +100,9 @@ function formatDecimal({ coeff, scale }, maxFraction = MAX_RESULT_FRACTION) {
   return neg ? `-${result}` : result;
 }
 
-/**
- * Strip trailing zeros / trailing dot from a plain decimal string.
- */
 export function normalizeNumberString(raw) {
   if (raw === ERROR_UNDEFINED) return ERROR_UNDEFINED;
-  const parsed = parseDecimal(raw);
-  return formatDecimal(parsed, MAX_RESULT_FRACTION);
+  return formatDecimal(parseDecimal(raw), MAX_RESULT_FRACTION);
 }
 
 export function decimalAdd(aStr, bStr) {
@@ -145,7 +142,6 @@ export function decimalDiv(aStr, bStr) {
   const absA = a.coeff < 0n ? -a.coeff : a.coeff;
   const absB = b.coeff < 0n ? -b.coeff : b.coeff;
 
-  // Target extra fractional digits so division rounds accurately.
   const targetScale = DIV_PRECISION;
   const expShift = targetScale + b.scale - a.scale;
 
@@ -161,13 +157,11 @@ export function decimalDiv(aStr, bStr) {
 
   let q = numerator / denominator;
   const rem = numerator % denominator;
-  // Round half away from zero.
   if (rem * 2n >= denominator) {
     q += 1n;
   }
 
-  const coeff = neg ? -q : q;
-  return formatDecimal({ coeff, scale: targetScale }, MAX_RESULT_FRACTION);
+  return formatDecimal({ coeff: neg ? -q : q, scale: targetScale }, MAX_RESULT_FRACTION);
 }
 
 export function evaluateBinary(left, operator, right) {
@@ -200,23 +194,53 @@ export function computePercent(current, pendingLeft, pendingOp) {
 }
 
 /**
- * Count visible significant numeric characters (ignoring sign and decimal dot).
+ * Evaluate an alternating array of numeric operands & operators using standard
+ * arithmetic precedence (× and ÷ before + and −).
+ * Returns { ok: true, value } | { ok: false, value: 'Undefined' } | null (if incomplete).
  */
+export function evaluateTokens(tokens) {
+  if (!Array.isArray(tokens) || tokens.length === 0) return null;
+
+  // Ignore trailing dangling operator during live preview evaluation.
+  const work = [...tokens];
+  while (work.length > 0 && isOperatorToken(work[work.length - 1])) {
+    work.pop();
+  }
+  if (work.length < 3 || work.length % 2 === 0) return null;
+
+  // Pass 1: high precedence (×, ÷).
+  const reduced = [normalizeNumberString(work[0])];
+  for (let i = 1; i < work.length; i += 2) {
+    const op = work[i];
+    const right = normalizeNumberString(work[i + 1]);
+    if (op === OPERATORS.MUL || op === OPERATORS.DIV) {
+      const left = reduced.pop();
+      const res = evaluateBinary(left, op, right);
+      if (res === ERROR_UNDEFINED) return { ok: false, value: ERROR_UNDEFINED };
+      reduced.push(res);
+    } else {
+      reduced.push(op, right);
+    }
+  }
+
+  // Pass 2: low precedence (+, −).
+  let acc = reduced[0];
+  for (let i = 1; i < reduced.length; i += 2) {
+    acc = evaluateBinary(acc, reduced[i], reduced[i + 1]);
+  }
+  return { ok: true, value: acc };
+}
+
 function countDigits(s) {
   return s.replace(/[^0-9]/g, '').length;
 }
 
-/**
- * Format a numeric value string for display in Space Mono.
- * Preserves trailing decimal point and fractional zeros during active typing.
- */
 export function formatDisplayNumber(raw, { preserveTyping = false } = {}) {
   if (raw === ERROR_UNDEFINED) return ERROR_UNDEFINED;
   const str = String(raw ?? '0');
   if (!str) return '0';
 
   if (!preserveTyping) {
-    // Switch very large or tiny non-zero results to compact scientific notation.
     const parsed = parseDecimal(str);
     if (parsed.coeff !== 0n) {
       const absDigits = (parsed.coeff < 0n ? -parsed.coeff : parsed.coeff).toString();
@@ -243,9 +267,10 @@ export function formatDisplayNumber(raw, { preserveTyping = false } = {}) {
   const intSafe = intRaw.replace(/^0+(?=\d)/, '') || '0';
   const intGrouped = intSafe.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
-  const signOut = neg && !(intSafe === '0' && (!fracRaw || /^0*$/.test(fracRaw)) && !preserveTyping)
-    ? '−'
-    : '';
+  const signOut =
+    neg && !(intSafe === '0' && (!fracRaw || /^0*$/.test(fracRaw)) && !preserveTyping)
+      ? '−'
+      : '';
 
   if (fracRaw === null) {
     return `${signOut}${intGrouped}`;
@@ -253,23 +278,65 @@ export function formatDisplayNumber(raw, { preserveTyping = false } = {}) {
   return `${signOut}${intGrouped}.${fracRaw}`;
 }
 
+export function formatExpressionTokens(tokens, { preserveLast = true } = {}) {
+  if (!Array.isArray(tokens) || tokens.length === 0) return '0';
+  return tokens
+    .map((tok, idx) => {
+      if (isOperatorToken(tok)) return tok;
+      const isLast = idx === tokens.length - 1;
+      const formatted = formatDisplayNumber(tok, { preserveTyping: preserveLast && isLast });
+      // Wrap negative operands after an operator in parentheses for unambiguous reading.
+      if (idx > 0 && tok.startsWith('-') && formatted.startsWith('−')) {
+        return `(${formatted})`;
+      }
+      return formatted;
+    })
+    .join(' ');
+}
+
+function buildStateFromTokens(tokens, extras = {}) {
+  const safeTokens = tokens.length > 0 ? tokens : ['0'];
+  const evalResult = evaluateTokens(safeTokens);
+  const hasBinary = safeTokens.length >= 3;
+  const expression = formatExpressionTokens(safeTokens, { preserveLast: true });
+
+  const last = safeTokens[safeTokens.length - 1];
+  const lastOp = safeTokens.length >= 2 && isOperatorToken(last) ? last : null;
+
+  return {
+    tokens: safeTokens,
+    display: hasBinary && evalResult ? evalResult.value : safeTokens[safeTokens.length - 1],
+    preview: evalResult ? evalResult.value : '',
+    expression,
+    evaluated: false,
+    error: Boolean(evalResult && !evalResult.ok),
+    lastOperator: extras.lastOperator ?? null,
+    lastOperand: extras.lastOperand ?? null,
+    pendingOperator: lastOp,
+    historyEntry: null,
+  };
+}
+
 export function createInitialState() {
   return {
+    tokens: ['0'],
     display: '0',
-    expression: '',
-    leftOperand: null,
-    operator: null,
+    preview: '',
+    expression: '0',
+    evaluated: false,
+    error: false,
     lastOperator: null,
     lastOperand: null,
-    overwrite: true,
-    error: false,
+    pendingOperator: null,
     historyEntry: null,
   };
 }
 
 /**
- * Pure calculator state reducer.
- * Emits `state.historyEntry = { expression, result }` only when EQUALS succeeds.
+ * Pure real-time expression calculator reducer.
+ * - `expression` holds the live single-line expression as typed.
+ * - `preview` updates live on every digit/operator/backspace/percent/negate change.
+ * - Pressing EQUALS commits `historyEntry`, promotes result to `display`, and marks `evaluated: true`.
  */
 export function reduceCalculator(prevState, action) {
   const base = { ...prevState, historyEntry: null };
@@ -282,10 +349,16 @@ export function reduceCalculator(prevState, action) {
     const val = normalizeNumberString(action.value);
     if (val === ERROR_UNDEFINED) return createInitialState();
     return {
-      ...createInitialState(),
+      tokens: [val],
       display: val,
-      expression: action.expression || '',
-      overwrite: true,
+      preview: formatDisplayNumber(val),
+      expression: action.expression || formatDisplayNumber(val),
+      evaluated: true,
+      error: false,
+      lastOperator: null,
+      lastOperand: null,
+      pendingOperator: null,
+      historyEntry: null,
     };
   }
 
@@ -293,231 +366,245 @@ export function reduceCalculator(prevState, action) {
     const digit = String(action.digit);
     if (!/^[0-9]$/.test(digit)) return base;
 
-    if (base.error || base.overwrite) {
-      return {
-        ...base,
-        display: digit,
-        expression: base.error ? '' : base.expression,
-        leftOperand: base.error ? null : base.leftOperand,
-        operator: base.error ? null : base.operator,
-        lastOperator: base.error ? null : base.lastOperator,
-        lastOperand: base.error ? null : base.lastOperand,
-        overwrite: false,
-        error: false,
-      };
+    if (base.evaluated || (base.error && base.tokens.length <= 1)) {
+      return buildStateFromTokens([digit]);
     }
 
-    if (base.display === '0') {
-      return { ...base, display: digit };
+    const tokens = [...base.tokens];
+    const last = tokens[tokens.length - 1];
+
+    if (isOperatorToken(last)) {
+      tokens.push(digit);
+      return buildStateFromTokens(tokens);
     }
-    if (base.display === '-0') {
-      return { ...base, display: `-${digit}` };
-    }
-    if (countDigits(base.display) >= MAX_INPUT_DIGITS) {
+
+    if (last === '0') {
+      tokens[tokens.length - 1] = digit;
+    } else if (last === '-0') {
+      tokens[tokens.length - 1] = `-${digit}`;
+    } else if (countDigits(last) < MAX_INPUT_DIGITS) {
+      tokens[tokens.length - 1] = `${last}${digit}`;
+    } else {
       return base;
     }
-    return { ...base, display: `${base.display}${digit}` };
+    return buildStateFromTokens(tokens);
   }
 
   if (action.type === 'DECIMAL') {
-    if (base.error || base.overwrite) {
-      return {
-        ...base,
-        display: '0.',
-        expression: base.error ? '' : base.expression,
-        leftOperand: base.error ? null : base.leftOperand,
-        operator: base.error ? null : base.operator,
-        overwrite: false,
-        error: false,
-      };
+    if (base.evaluated) {
+      return buildStateFromTokens(['0.']);
     }
-    if (base.display.includes('.')) {
-      return base;
+    const tokens = [...base.tokens];
+    const last = tokens[tokens.length - 1];
+
+    if (isOperatorToken(last)) {
+      tokens.push('0.');
+      return buildStateFromTokens(tokens);
     }
-    return { ...base, display: `${base.display}.` };
+    if (last.includes('.')) return base;
+    tokens[tokens.length - 1] = `${last}.`;
+    return buildStateFromTokens(tokens);
   }
 
   if (action.type === 'BACKSPACE') {
-    if (base.error) {
+    if (base.evaluated) {
       return createInitialState();
     }
-    if (base.overwrite) {
-      return base;
+    const tokens = [...base.tokens];
+    const last = tokens[tokens.length - 1];
+
+    if (isOperatorToken(last)) {
+      tokens.pop();
+      return buildStateFromTokens(tokens);
     }
-    if (base.display.length <= 1 || (base.display.length === 2 && base.display.startsWith('-'))) {
-      return { ...base, display: '0', overwrite: true };
+
+    if (last.length <= 1 || (last.length === 2 && last.startsWith('-'))) {
+      if (tokens.length === 1) {
+        return createInitialState();
+      }
+      tokens.pop();
+      return buildStateFromTokens(tokens);
     }
-    return { ...base, display: base.display.slice(0, -1) };
+
+    tokens[tokens.length - 1] = last.slice(0, -1);
+    return buildStateFromTokens(tokens);
   }
 
   if (action.type === 'NEGATE') {
-    if (base.error) {
+    if (base.error && base.evaluated) {
       return createInitialState();
     }
-    const next = negateValue(base.display);
-    // Keep expression synced if editing after an "=" result.
-    if (base.overwrite && base.operator === null) {
-      return {
-        ...base,
-        display: next,
-        expression: '',
-        lastOperator: null,
-        lastOperand: null,
-      };
+    if (base.evaluated) {
+      const next = negateValue(base.display);
+      return buildStateFromTokens([next]);
     }
-    return { ...base, display: next };
+    const tokens = [...base.tokens];
+    const last = tokens[tokens.length - 1];
+    if (isOperatorToken(last)) return base;
+    tokens[tokens.length - 1] = negateValue(last);
+    return buildStateFromTokens(tokens);
   }
 
   if (action.type === 'PERCENT') {
-    if (base.error) {
+    if (base.error && base.evaluated) {
       return createInitialState();
     }
-    const next = computePercent(base.display, base.leftOperand, base.operator);
-    return {
-      ...base,
-      display: next,
-      overwrite: true,
-    };
+    if (base.evaluated) {
+      const next = computePercent(base.display, null, null);
+      return buildStateFromTokens([next]);
+    }
+    const tokens = [...base.tokens];
+    const last = tokens[tokens.length - 1];
+    if (isOperatorToken(last)) return base;
+
+    let pendingLeft = null;
+    let pendingOp = null;
+    if (tokens.length >= 3) {
+      pendingOp = tokens[tokens.length - 2];
+      const prefix = evaluateTokens(tokens.slice(0, -2));
+      if (prefix && prefix.ok) {
+        pendingLeft = prefix.value;
+      } else if (tokens.length === 3) {
+        pendingLeft = normalizeNumberString(tokens[0]);
+      }
+    }
+
+    tokens[tokens.length - 1] = computePercent(last, pendingLeft, pendingOp);
+    return buildStateFromTokens(tokens);
   }
 
   if (action.type === 'OPERATOR') {
     const nextOp = normalizeOperator(action.operator);
     if (!nextOp) return base;
-    if (base.error) {
-      return base;
+    if (base.error && base.evaluated) return base;
+
+    if (base.evaluated) {
+      return buildStateFromTokens([normalizeNumberString(base.display), nextOp]);
     }
 
-    const currentNormalized = normalizeNumberString(base.display);
+    const tokens = [...base.tokens];
+    const last = tokens[tokens.length - 1];
 
-    // Operator swap when an operator is already pending and user hasn't typed a new operand.
-    if (base.operator !== null && base.leftOperand !== null && base.overwrite) {
-      return {
-        ...base,
-        operator: nextOp,
-        expression: `${formatDisplayNumber(base.leftOperand)} ${nextOp}`,
-      };
+    // Operator swap when user hits another operator consecutively.
+    if (isOperatorToken(last)) {
+      tokens[tokens.length - 1] = nextOp;
+      return buildStateFromTokens(tokens);
     }
 
-    // Immediate chaining evaluation (e.g., 2 + 3 × -> evaluates 2 + 3 = 5, queues ×).
-    if (base.operator !== null && base.leftOperand !== null && !base.overwrite) {
-      const result = evaluateBinary(base.leftOperand, base.operator, currentNormalized);
-      if (result === ERROR_UNDEFINED) {
-        return {
-          ...createInitialState(),
-          display: ERROR_UNDEFINED,
-          expression: `${formatDisplayNumber(base.leftOperand)} ${base.operator} ${formatDisplayNumber(currentNormalized)}`,
-          error: true,
-          overwrite: true,
-        };
-      }
-      return {
-        ...base,
-        display: result,
-        leftOperand: result,
-        operator: nextOp,
-        expression: `${formatDisplayNumber(result)} ${nextOp}`,
-        lastOperator: null,
-        lastOperand: null,
-        overwrite: true,
-      };
-    }
-
-    // Starting a new binary operation.
-    return {
-      ...base,
-      display: currentNormalized,
-      leftOperand: currentNormalized,
-      operator: nextOp,
-      expression: `${formatDisplayNumber(currentNormalized)} ${nextOp}`,
-      lastOperator: null,
-      lastOperand: null,
-      overwrite: true,
-    };
+    // Normalize trailing dot / zeros on committed operand before adding operator.
+    tokens[tokens.length - 1] = normalizeNumberString(last);
+    tokens.push(nextOp);
+    return buildStateFromTokens(tokens);
   }
 
   if (action.type === 'EQUALS') {
-    if (base.error) {
-      return base;
-    }
+    if (base.error && base.evaluated) return base;
 
-    // Case 1: Active pending binary operation.
-    if (base.operator !== null && base.leftOperand !== null) {
-      const right = normalizeNumberString(base.display);
-      const result = evaluateBinary(base.leftOperand, base.operator, right);
-      const expr = `${formatDisplayNumber(base.leftOperand)} ${base.operator} ${formatDisplayNumber(right)}`;
-
-      if (result === ERROR_UNDEFINED) {
-        return {
-          ...createInitialState(),
-          display: ERROR_UNDEFINED,
-          expression: `${expr} =`,
-          error: true,
-          overwrite: true,
-        };
-      }
-
-      return {
-        ...base,
-        display: result,
-        expression: `${expr} =`,
-        leftOperand: null,
-        operator: null,
-        lastOperator: base.operator,
-        lastOperand: right,
-        overwrite: true,
-        error: false,
-        historyEntry: {
-          expression: expr,
-          result: formatDisplayNumber(result),
-          rawResult: result,
-        },
-      };
-    }
-
-    // Case 2: Repeated "=" re-applies last operator & right operand.
-    if (base.lastOperator !== null && base.lastOperand !== null) {
+    // Repeated "=" re-applies last operator & operand cleanly.
+    if (base.evaluated && base.lastOperator !== null && base.lastOperand !== null) {
       const left = normalizeNumberString(base.display);
-      const result = evaluateBinary(left, base.lastOperator, base.lastOperand);
-      const expr = `${formatDisplayNumber(left)} ${base.lastOperator} ${formatDisplayNumber(base.lastOperand)}`;
+      const exprTokens = [left, base.lastOperator, base.lastOperand];
+      const exprText = formatExpressionTokens(exprTokens, { preserveLast: false });
+      const res = evaluateBinary(left, base.lastOperator, base.lastOperand);
 
-      if (result === ERROR_UNDEFINED) {
+      if (res === ERROR_UNDEFINED) {
         return {
           ...createInitialState(),
+          tokens: [ERROR_UNDEFINED],
           display: ERROR_UNDEFINED,
-          expression: `${expr} =`,
+          preview: ERROR_UNDEFINED,
+          expression: `${exprText} =`,
+          evaluated: true,
           error: true,
-          overwrite: true,
         };
       }
 
       return {
-        ...base,
-        display: result,
-        expression: `${expr} =`,
-        overwrite: true,
+        tokens: [res],
+        display: res,
+        preview: res,
+        expression: `${exprText} =`,
+        evaluated: true,
         error: false,
+        lastOperator: base.lastOperator,
+        lastOperand: base.lastOperand,
+        pendingOperator: null,
         historyEntry: {
-          expression: expr,
-          result: formatDisplayNumber(result),
-          rawResult: result,
+          expression: exprText,
+          result: formatDisplayNumber(res),
+          rawResult: res,
         },
       };
     }
 
-    return base;
+    // Strip any trailing dangling operator when evaluating.
+    const cleanTokens = [...base.tokens];
+    while (cleanTokens.length > 0 && isOperatorToken(cleanTokens[cleanTokens.length - 1])) {
+      cleanTokens.pop();
+    }
+    if (cleanTokens.length < 3) return base;
+
+    const normalizedTokens = cleanTokens.map((t) =>
+      isOperatorToken(t) ? t : normalizeNumberString(t)
+    );
+    const exprText = formatExpressionTokens(normalizedTokens, { preserveLast: false });
+    const result = evaluateTokens(normalizedTokens);
+    if (!result) return base;
+
+    const lastOp = normalizedTokens[normalizedTokens.length - 2];
+    const lastOperand = normalizedTokens[normalizedTokens.length - 1];
+
+    if (!result.ok) {
+      return {
+        ...createInitialState(),
+        tokens: [ERROR_UNDEFINED],
+        display: ERROR_UNDEFINED,
+        preview: ERROR_UNDEFINED,
+        expression: `${exprText} =`,
+        evaluated: true,
+        error: true,
+      };
+    }
+
+    return {
+      tokens: [result.value],
+      display: result.value,
+      preview: result.value,
+      expression: `${exprText} =`,
+      evaluated: true,
+      error: false,
+      lastOperator: lastOp,
+      lastOperand,
+      pendingOperator: null,
+      historyEntry: {
+        expression: exprText,
+        result: formatDisplayNumber(result.value),
+        rawResult: result.value,
+      },
+    };
   }
 
   return base;
 }
 
 /**
- * Compute responsive readout font size (px) so long numbers fit cleanly at 360px.
+ * Compute responsive single-line expression font size (px).
+ */
+export function computeExpressionFontSize(text, containerWidth = 360) {
+  const len = Math.max(1, String(text || '0').length);
+  const available = Math.max(240, containerWidth - 20);
+  const maxForSize = available / (len * 0.63);
+  const baseMax = containerWidth >= 420 ? 48 : 42;
+  return Math.round(Math.max(20, Math.min(baseMax, maxForSize)));
+}
+
+/**
+ * Compute responsive answer / readout font size (px) so long numbers fit at 360px.
  */
 export function computeDisplayFontSize(text, containerWidth = 360) {
   const len = Math.max(1, String(text || '0').length);
-  const available = Math.max(240, containerWidth - 40);
-  // Space Mono average glyph width is ~0.60em; keep modest breathing room.
+  const available = Math.max(240, containerWidth - 20);
   const maxForSize = available / (len * 0.63);
-  const baseMax = containerWidth >= 420 ? 60 : 54;
+  const baseMax = containerWidth >= 420 ? 52 : 46;
   return Math.round(Math.max(22, Math.min(baseMax, maxForSize)));
 }

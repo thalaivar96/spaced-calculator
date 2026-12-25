@@ -42,9 +42,9 @@ test('exact decimal arithmetic avoids IEEE-754 float errors', () => {
   assert.equal(decimalAdd('999999999999.99', '0.01'), '1000000000000');
 });
 
-test('calculator reducer handles operator swap, chaining, and repeated equals', () => {
-  // 0.1 + 0.2 = 0.3, repeated = -> 0.5, repeated = -> 0.7
-  const s1 = applyActions([
+test('calculator reducer evaluates expressions in real time with standard precedence', () => {
+  // Typing 0.1 + 0.2 previews "0.3" live BEFORE pressing "="
+  const sLive = applyActions([
     { type: 'DIGIT', digit: '0' },
     { type: 'DECIMAL' },
     { type: 'DIGIT', digit: '1' },
@@ -52,56 +52,81 @@ test('calculator reducer handles operator swap, chaining, and repeated equals', 
     { type: 'DIGIT', digit: '0' },
     { type: 'DECIMAL' },
     { type: 'DIGIT', digit: '2' },
-    { type: 'EQUALS' },
   ]);
-  assert.equal(s1.display, '0.3');
-  assert.equal(s1.historyEntry?.expression, '0.1 + 0.2');
-  assert.equal(s1.historyEntry?.result, '0.3');
+  assert.equal(sLive.expression, '0.1 + 0.2');
+  assert.equal(sLive.preview, '0.3');
+  assert.equal(sLive.evaluated, false);
 
-  const s2 = reduceCalculator(s1, { type: 'EQUALS' });
+  const sEq = reduceCalculator(sLive, { type: 'EQUALS' });
+  assert.equal(sEq.display, '0.3');
+  assert.equal(sEq.expression, '0.1 + 0.2 =');
+  assert.equal(sEq.evaluated, true);
+  assert.equal(sEq.historyEntry?.expression, '0.1 + 0.2');
+  assert.equal(sEq.historyEntry?.result, '0.3');
+
+  // Repeated "=" re-applies last operator & operand
+  const s2 = reduceCalculator(sEq, { type: 'EQUALS' });
   assert.equal(s2.display, '0.5');
   const s3 = reduceCalculator(s2, { type: 'EQUALS' });
   assert.equal(s3.display, '0.7');
 
-  // Operator swap: 5 + × 3 = 15
+  // Operator swap: 5 + × 3 previews 15 live
   const sSwap = applyActions([
     { type: 'DIGIT', digit: '5' },
     { type: 'OPERATOR', operator: '+' },
     { type: 'OPERATOR', operator: '×' },
     { type: 'DIGIT', digit: '3' },
-    { type: 'EQUALS' },
   ]);
-  assert.equal(sSwap.display, '15');
+  assert.equal(sSwap.expression, '5 × 3');
+  assert.equal(sSwap.preview, '15');
 
-  // Chaining: 2 + 3 × 4 = 20
-  const sChain = applyActions([
+  // Standard precedence: 2 + 3 × 4 previews 14 (not 20)
+  const sPrec = applyActions([
     { type: 'DIGIT', digit: '2' },
     { type: 'OPERATOR', operator: '+' },
     { type: 'DIGIT', digit: '3' },
     { type: 'OPERATOR', operator: '×' },
     { type: 'DIGIT', digit: '4' },
-    { type: 'EQUALS' },
   ]);
-  assert.equal(sChain.display, '20');
+  assert.equal(sPrec.expression, '2 + 3 × 4');
+  assert.equal(sPrec.preview, '14');
+
+  // Backspace updates expression & live answer immediately
+  const sBack = applyActions([
+    { type: 'DIGIT', digit: '1' },
+    { type: 'DIGIT', digit: '2' },
+    { type: 'OPERATOR', operator: '+' },
+    { type: 'DIGIT', digit: '3' },
+    { type: 'DIGIT', digit: '4' },
+    { type: 'BACKSPACE' },
+  ]);
+  assert.equal(sBack.expression, '12 + 3');
+  assert.equal(sBack.preview, '15');
 });
 
-test('calculator reducer handles divide-by-zero, percent, negate, backspace, AC', () => {
+test('calculator reducer handles divide-by-zero live, percent, negate, backspace, AC', () => {
+  // Divide by zero previews "Undefined" live even before "="
   const errState = applyActions([
     { type: 'DIGIT', digit: '5' },
     { type: 'OPERATOR', operator: '÷' },
     { type: 'DIGIT', digit: '0' },
-    { type: 'EQUALS' },
   ]);
-  assert.equal(errState.display, ERROR_UNDEFINED);
+  assert.equal(errState.expression, '5 ÷ 0');
+  assert.equal(errState.preview, ERROR_UNDEFINED);
   assert.equal(errState.error, true);
-  assert.equal(errState.historyEntry, null);
 
-  // Recovers cleanly when typing a digit after error.
-  const recovered = reduceCalculator(errState, { type: 'DIGIT', digit: '9' });
-  assert.equal(recovered.display, '9');
+  // Backspace off the 0 recovers cleanly without error
+  const recovered = reduceCalculator(errState, { type: 'BACKSPACE' });
+  assert.equal(recovered.expression, '5 ÷');
+  assert.equal(recovered.preview, '');
   assert.equal(recovered.error, false);
 
-  // Percent with pending addition: 200 + 10 % = 220
+  // Pressing "=" on divide-by-zero does not record history
+  const errEq = reduceCalculator(errState, { type: 'EQUALS' });
+  assert.equal(errEq.display, ERROR_UNDEFINED);
+  assert.equal(errEq.historyEntry, null);
+
+  // Percent with pending addition: 200 + 10 % previews 220 live
   const pct = applyActions([
     { type: 'DIGIT', digit: '2' },
     { type: 'DIGIT', digit: '0' },
@@ -110,29 +135,31 @@ test('calculator reducer handles divide-by-zero, percent, negate, backspace, AC'
     { type: 'DIGIT', digit: '1' },
     { type: 'DIGIT', digit: '0' },
     { type: 'PERCENT' },
-    { type: 'EQUALS' },
   ]);
-  assert.equal(pct.display, '220');
+  assert.equal(pct.expression, '200 + 20');
+  assert.equal(pct.preview, '220');
 
-  // Standalone percent: 50 % = 0.5
+  // Standalone percent: 50 % -> 0.5
   const pctSolo = applyActions([
     { type: 'DIGIT', digit: '5' },
     { type: 'DIGIT', digit: '0' },
     { type: 'PERCENT' },
   ]);
-  assert.equal(pctSolo.display, '0.5');
+  assert.equal(pctSolo.expression, '0.5');
 
-  // Negate avoids -0, toggles positive/negative.
-  assert.equal(reduceCalculator(createInitialState(), { type: 'NEGATE' }).display, '0');
-  const neg = applyActions([
-    { type: 'DIGIT', digit: '4' },
+  // Negate wraps negative second operand in parentheses
+  const negSecond = applyActions([
+    { type: 'DIGIT', digit: '1' },
     { type: 'DIGIT', digit: '2' },
+    { type: 'OPERATOR', operator: '+' },
+    { type: 'DIGIT', digit: '5' },
     { type: 'NEGATE' },
   ]);
-  assert.equal(neg.display, '-42');
-  assert.equal(reduceCalculator(neg, { type: 'BACKSPACE' }).display, '-4');
-  assert.equal(reduceCalculator(reduceCalculator(neg, { type: 'BACKSPACE' }), { type: 'BACKSPACE' }).display, '0');
-  assert.equal(reduceCalculator(neg, { type: 'CLEAR' }).display, '0');
+  assert.equal(negSecond.expression, '12 + (−5)');
+  assert.equal(negSecond.preview, '7');
+
+  assert.equal(reduceCalculator(createInitialState(), { type: 'NEGATE' }).expression, '0');
+  assert.equal(reduceCalculator(negSecond, { type: 'CLEAR' }).expression, '0');
 });
 
 test('display formatting and dynamic font shrink behave accurately at 360px', () => {

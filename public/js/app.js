@@ -15,6 +15,7 @@ import {
 import { iconBack, iconBackspace, iconHistory, iconSettings } from './icons.js';
 import {
   computeDisplayFontSize,
+  computeExpressionFontSize,
   createInitialState,
   formatDisplayNumber,
   reduceCalculator,
@@ -160,7 +161,7 @@ function showToast(message, { actionLabel = '', onAction = null, duration = 2200
 async function copyReadoutValue() {
   const raw = state.calc.error
     ? state.calc.display
-    : formatDisplayNumber(state.calc.display, { preserveTyping: !state.calc.overwrite });
+    : formatDisplayNumber(state.calc.display, { preserveTyping: !state.calc.evaluated && !state.calc.preview });
 
   if (!raw) return;
   const plain = raw.replaceAll('−', '-');
@@ -435,31 +436,73 @@ function renderAuthView() {
 // Calculator Display Update & Dynamic Font Shrink
 // =====================================================================
 function updateReadoutFontSize() {
-  if (!displayReadoutRef || !displayAreaRef) return;
-  const width = displayAreaRef.clientWidth || Math.min(window.innerWidth - 32, 408);
-  const text = displayReadoutRef.textContent || '0';
-  const size = computeDisplayFontSize(text, width);
-  displayReadoutRef.style.fontSize = `${size}px`;
+  if (!displayReadoutRef || !displayExprRef || !displayAreaRef) return;
+  const width = displayAreaRef.clientWidth || Math.min(window.innerWidth - 24, 408);
+
+  const isShort = window.innerHeight <= 520;
+
+  const exprText = displayExprRef.textContent || '0';
+  if (state.calc.evaluated) {
+    displayExprRef.style.fontSize = '';
+  } else {
+    const rawExprSize = computeExpressionFontSize(exprText, width);
+    const exprSize = isShort ? Math.min(rawExprSize, 28) : rawExprSize;
+    displayExprRef.style.fontSize = `${exprSize}px`;
+  }
+
+  const readoutText = displayReadoutRef.textContent || '';
+  if (state.calc.evaluated) {
+    const rawSize = computeDisplayFontSize(readoutText || '0', width);
+    const size = isShort ? Math.min(rawSize, 32) : rawSize;
+    displayReadoutRef.style.fontSize = `${size}px`;
+  } else if (readoutText) {
+    const maxPreview = isShort ? 22 : width >= 420 ? 32 : 28;
+    const minPreview = 16;
+    const available = Math.max(240, width - 20);
+    const previewSize = Math.round(
+      Math.max(minPreview, Math.min(maxPreview, available / (Math.max(1, readoutText.length) * 0.63)))
+    );
+    displayReadoutRef.style.fontSize = `${previewSize}px`;
+  } else {
+    displayReadoutRef.style.fontSize = '';
+  }
 }
 
 function updateCalcDisplayDOM() {
   if (!displayReadoutRef || !displayExprRef) return;
-  const formatted = state.calc.error
-    ? state.calc.display
-    : formatDisplayNumber(state.calc.display, { preserveTyping: !state.calc.overwrite });
 
-  displayExprRef.textContent = state.calc.expression || '';
-  displayReadoutRef.textContent = formatted;
+  displayExprRef.textContent = state.calc.expression || '0';
+  displayExprRef.classList.toggle('is-evaluated', state.calc.evaluated);
+
+  const showPreview = state.calc.evaluated
+    ? state.calc.display
+    : state.calc.preview;
+
+  const formattedAnswer = !showPreview
+    ? ''
+    : state.calc.error
+      ? showPreview
+      : formatDisplayNumber(showPreview, { preserveTyping: false });
+
+  displayReadoutRef.textContent = formattedAnswer;
+  displayReadoutRef.classList.toggle('is-preview', !state.calc.evaluated);
+  displayReadoutRef.classList.toggle('is-evaluated', state.calc.evaluated);
   displayReadoutRef.classList.toggle('is-error', state.calc.error);
 
   for (const [op, btn] of keypadButtons.entries()) {
     if (op.startsWith('op:')) {
       const symbol = op.slice(3);
-      btn.classList.toggle('is-active', state.calc.operator === symbol && state.calc.overwrite);
+      btn.classList.toggle(
+        'is-active',
+        !state.calc.evaluated && state.calc.pendingOperator === symbol
+      );
     }
   }
 
   updateReadoutFontSize();
+
+  // Keep single-line expression scrolled to the latest typed character on the right.
+  displayExprRef.scrollLeft = displayExprRef.scrollWidth;
 }
 
 function dispatchCalc(action) {
@@ -524,8 +567,12 @@ function renderCalcView() {
   displayArea.setAttribute('aria-label', 'Calculator display');
   displayAreaRef = displayArea;
 
-  const expr = el('div', 'display-expression mono', '');
+  const expr = el('div', 'display-expression mono', '0');
   expr.setAttribute('data-testid', 'calc-expression');
+  expr.setAttribute('aria-label', 'Expression');
+  expr.addEventListener('click', () => {
+    if (!state.calc.evaluated && !state.calc.preview) copyReadoutValue();
+  });
   displayExprRef = expr;
   displayArea.appendChild(expr);
 
@@ -535,7 +582,7 @@ function renderCalcView() {
   readoutBtn.title = 'Tap to copy';
   readoutBtn.addEventListener('click', copyReadoutValue);
 
-  const readout = el('span', 'display-readout mono', '0');
+  const readout = el('span', 'display-readout mono', '');
   readout.setAttribute('data-testid', 'calc-readout');
   readout.setAttribute('aria-live', 'polite');
   displayReadoutRef = readout;
@@ -922,6 +969,9 @@ function render() {
   displayAreaRef = null;
 
   clearChildren(appEl);
+
+  const isCalc = Boolean(state.session && state.route === 'calc');
+  document.body.classList.toggle('is-calc-view', isCalc);
 
   if (!state.session) {
     appEl.appendChild(renderAuthView());
