@@ -742,22 +742,20 @@ body.is-calc-view {
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-all;
+  overflow-x: hidden;
   overflow-y: auto;
-  max-height: 82px;
-  line-height: 1.32;
+  max-height: 108px;
+  padding: 1px 2px 1px 0;
+  line-height: 1.35;
   letter-spacing: -0.015em;
   text-align: right;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
 }
 
 .display-readout.is-hp-long::-webkit-scrollbar {
-  width: 3px;
-}
-
-.display-readout.is-hp-long::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border-radius: 3px;
+  display: none;
 }
 
 /* Quiet toggle strip for collapsible scientific drawer */
