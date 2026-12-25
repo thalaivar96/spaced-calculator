@@ -1,0 +1,6 @@
+{
+  "name": "SPACED / CALCULATOR",
+  "description": "Pure monochrome calculator utility in the SPACED suite with exact decimal arithmetic, history sync, and offline PWA support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

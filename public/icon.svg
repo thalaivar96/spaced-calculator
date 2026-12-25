@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="SPACED Calculator">
+  <rect width="512" height="512" rx="96" fill="#0E0E0E" />
+  <rect x="96" y="76" width="320" height="360" rx="28" fill="none" stroke="#EAEAEA" stroke-width="20" />
+  <line x1="96" y1="186" x2="416" y2="186" stroke="#3A3A3A" stroke-width="14" />
+  <line x1="256" y1="142" x2="364" y2="142" stroke="#EAEAEA" stroke-width="20" stroke-linecap="square" />
+  <!-- Plus -->
+  <line x1="156" y1="258" x2="212" y2="258" stroke="#EAEAEA" stroke-width="18" stroke-linecap="square" />
+  <line x1="184" y1="230" x2="184" y2="286" stroke="#EAEAEA" stroke-width="18" stroke-linecap="square" />
+  <!-- Minus -->
+  <line x1="300" y1="258" x2="356" y2="258" stroke="#9A9A9A" stroke-width="18" stroke-linecap="square" />
+  <!-- Multiply -->
+  <line x1="164" y1="336" x2="204" y2="376" stroke="#9A9A9A" stroke-width="18" stroke-linecap="square" />
+  <line x1="204" y1="336" x2="164" y2="376" stroke="#9A9A9A" stroke-width="18" stroke-linecap="square" />
+  <!-- Equals (solid highlight) -->
+  <line x1="300" y1="342" x2="356" y2="342" stroke="#EAEAEA" stroke-width="18" stroke-linecap="square" />
+  <line x1="300" y1="372" x2="356" y2="372" stroke="#EAEAEA" stroke-width="18" stroke-linecap="square" />
+</svg>
