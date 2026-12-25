@@ -458,14 +458,17 @@ html[data-theme='light'] .splash-app {
  * Shared Utility Shell (Main, History, About)
  * ===================================================================== */
 .shell {
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
+  overflow: hidden;
   background-color: var(--bg-base);
 }
 
@@ -477,6 +480,7 @@ html[data-theme='light'] .splash-app {
   height: 58px;
   padding: 0 16px;
   flex-shrink: 0;
+  background-color: var(--bg-base);
 }
 
 .header-left {
@@ -549,6 +553,7 @@ html[data-theme='light'] .splash-app {
 /* =====================================================================
  * Main Calculator Screen — Real-Time Single-Line Expression + Fit-to-Screen
  * ===================================================================== */
+body.is-app-view,
 body.is-calc-view {
   height: 100vh;
   height: 100dvh;
@@ -745,9 +750,43 @@ body.is-calc-view {
   flex: 0 0 auto;
 }
 
-/* Scientific grid — hidden in default portrait; 5x3 drawer when open */
+/* Smooth portrait accordion wrapper (grid-template-rows 0fr <-> 1fr) */
+.sci-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  margin-bottom: -8px;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    margin-bottom 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0ms linear 260ms;
+}
+
+.sci-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  margin-bottom: 0;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease 40ms,
+    margin-bottom 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0ms linear 0ms;
+}
+
+.sci-collapse-inner {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Scientific grid — always grid inside animated wrapper */
 .sci-grid {
-  display: none;
+  display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   grid-template-rows: repeat(3, minmax(34px, 5.8dvh));
   grid-template-areas:
@@ -755,10 +794,13 @@ body.is-calc-view {
     "ln log sqrt pow fact"
     "lparen rparen pi e inv";
   gap: 6px;
+  transform: translateY(-6px);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.sci-collapse.is-open .sci-grid,
 .sci-grid.is-open {
-  display: grid;
+  transform: translateY(0);
 }
 
 .sci-key {
@@ -813,6 +855,9 @@ body.is-calc-view {
   grid-template-rows: repeat(5, minmax(46px, min(10.2dvh, 66px)));
   gap: clamp(6px, 1.3dvh, 10px);
   flex: 0 0 auto;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    gap 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .calc-shell.is-sci-open .keypad {
@@ -890,12 +935,12 @@ body.is-calc-view {
   background-color: var(--btn-primary-press);
 }
 
-/* Desktop: compact 440px default; expands smoothly to 720px side-by-side when SCI toggled ON */
+/* Desktop: compact 440px default; smoothly glides to 720px side-by-side when SCI toggled ON */
 @media (min-width: 900px) {
   .calc-shell {
     max-width: 440px;
     justify-content: center;
-    transition: max-width 140ms ease;
+    transition: max-width 280ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .calc-shell.is-sci-open {
@@ -919,14 +964,44 @@ body.is-calc-view {
     gap: 10px;
   }
 
-  .calc-shell.is-sci-open .calc-pad-area {
+  .calc-pad-area {
     display: grid;
-    grid-template-columns: 3fr 4fr;
-    gap: 12px;
+    grid-template-columns: 0fr 4fr;
+    column-gap: 0;
     align-items: stretch;
+    transition:
+      grid-template-columns 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      column-gap 280ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .calc-shell.is-sci-open .sci-grid {
+  .calc-shell.is-sci-open .calc-pad-area {
+    grid-template-columns: 3fr 4fr;
+    column-gap: 12px;
+  }
+
+  .sci-collapse {
+    grid-template-rows: 1fr;
+    margin-bottom: 0;
+    min-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity 180ms ease,
+      visibility 0ms linear 280ms;
+  }
+
+  .sci-collapse.is-open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+      opacity 220ms ease 50ms,
+      visibility 0ms linear 0ms;
+  }
+
+  .sci-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     grid-template-rows: repeat(5, 66px);
     grid-template-areas:
@@ -936,9 +1011,15 @@ body.is-calc-view {
       "pow fact inv"
       "pi e deg";
     gap: 12px;
+    transform: translateX(-10px);
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .calc-shell.is-sci-open .sci-key {
+  .sci-collapse.is-open .sci-grid {
+    transform: translateX(0);
+  }
+
+  .sci-key {
     font-size: 14px;
     border-radius: 12px;
   }
@@ -972,7 +1053,7 @@ body.is-calc-view {
     padding-bottom: 6px;
   }
 
-  .calc-shell.is-sci-open .sci-grid {
+  .sci-grid {
     grid-template-rows: repeat(3, 36px);
     gap: 5px;
   }
@@ -1028,6 +1109,16 @@ body.is-calc-view {
     align-items: stretch;
   }
 
+  .sci-collapse,
+  .sci-collapse.is-open {
+    grid-template-rows: 1fr;
+    margin-bottom: 0;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: none;
+  }
+
   .sci-grid,
   .sci-grid.is-open {
     display: grid;
@@ -1040,6 +1131,7 @@ body.is-calc-view {
       "pow fact inv"
       "pi e deg";
     gap: 6px;
+    transform: none;
   }
 
   .sci-key {
@@ -1063,11 +1155,34 @@ body.is-calc-view {
  * History Screen (#/history)
  * ===================================================================== */
 .page-main {
-  flex: 1;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  padding: 8px 16px 32px;
+  padding: 4px 16px max(24px, env(safe-area-inset-bottom));
   min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.page-main::-webkit-scrollbar {
+  width: 5px;
+}
+
+.page-main::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.page-main::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 999px;
+}
+
+.page-main::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-muted);
 }
 
 .sync-note {

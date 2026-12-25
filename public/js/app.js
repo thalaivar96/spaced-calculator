@@ -65,6 +65,7 @@ let displayReadoutRef = null;
 let displayAreaRef = null;
 let displayExprRef = null;
 let angleBadgeRef = null;
+let sciCollapseRef = null;
 let sciGridRef = null;
 let calcShellRef = null;
 let keypadButtons = new Map();
@@ -731,13 +732,18 @@ function renderCalcView() {
     sciToggleBtn.setAttribute('aria-expanded', String(state.sciOpen));
     sciToggleBtn.setAttribute('aria-label', state.sciOpen ? 'Hide scientific keys' : 'Show scientific keys');
     toggleLabel.textContent = state.sciOpen ? 'SCI −' : 'SCI +';
+    if (sciCollapseRef) sciCollapseRef.classList.toggle('is-open', state.sciOpen);
     if (sciGridRef) sciGridRef.classList.toggle('is-open', state.sciOpen);
     requestAnimationFrame(updateReadoutFontSize);
   });
   main.appendChild(sciToggleBtn);
 
-  // Pad area: holds scientific grid + 4x5 keypad (reflows side-by-side in landscape / desktop expanded)
+  // Pad area: holds collapsible scientific grid + 4x5 keypad (smoothly animates in portrait & desktop)
   const padArea = el('div', 'calc-pad-area');
+
+  const sciCollapse = el('div', `sci-collapse${state.sciOpen ? ' is-open' : ''}`);
+  sciCollapseRef = sciCollapse;
+  const sciCollapseInner = el('div', 'sci-collapse-inner');
 
   const sciGrid = el('div', `sci-grid${state.sciOpen ? ' is-open' : ''}`);
   sciGrid.setAttribute('role', 'group');
@@ -780,7 +786,9 @@ function renderCalcView() {
     sciGrid.appendChild(btn);
     sciButtons.set(spec.id, btn);
   }
-  padArea.appendChild(sciGrid);
+  sciCollapseInner.appendChild(sciGrid);
+  sciCollapse.appendChild(sciCollapseInner);
+  padArea.appendChild(sciCollapse);
 
   // Bottom Thumb-Zone Keypad (4 x 5)
   const keypad = el('div', 'keypad');
@@ -1162,12 +1170,15 @@ function render() {
   displayExprRef = null;
   displayAreaRef = null;
   angleBadgeRef = null;
+  sciCollapseRef = null;
   sciGridRef = null;
   calcShellRef = null;
 
   clearChildren(appEl);
 
-  const isCalc = Boolean(state.session && state.route === 'calc');
+  const isSignedIn = Boolean(state.session);
+  const isCalc = Boolean(isSignedIn && state.route === 'calc');
+  document.body.classList.toggle('is-app-view', isSignedIn);
   document.body.classList.toggle('is-calc-view', isCalc);
 
   if (!state.session) {
