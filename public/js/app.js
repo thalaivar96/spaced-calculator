@@ -56,7 +56,7 @@ const toastRegionEl = document.getElementById('toast-region');
 const state = {
   theme: applyTheme(readTheme()),
   session: readSession(),
-  route: parseRoute(),
+  route: 'calc',
   highPrecision: readLocalHighPrecision(),
   calc: createInitialState('DEG', readLocalHighPrecision()),
   history: readLocalHistory(),
@@ -88,6 +88,7 @@ let angleBadgeRef = null;
 let sciCollapseRef = null;
 let sciGridRef = null;
 let calcShellRef = null;
+let lastRenderedRoute = null;
 let keypadButtons = new Map();
 let sciButtons = new Map();
 
@@ -1090,7 +1091,9 @@ function renderAboutView() {
   switchBtn.appendChild(el('span', 'switch-thumb'));
   switchBtn.addEventListener('click', () => {
     state.theme = toggleTheme(state.theme);
-    render();
+    const nextLight = state.theme !== THEME_DARK;
+    themeStateText.textContent = nextLight ? 'LIGHT' : 'DARK';
+    switchBtn.setAttribute('aria-checked', String(nextLight));
   });
   themeMeta.appendChild(switchBtn);
   themeRow.appendChild(themeMeta);
@@ -1118,16 +1121,18 @@ function renderAboutView() {
     state.syncHistory = writeLocalSyncPref(next);
     state.syncPrefBusy = true;
     if (!next) state.historySyncError = '';
-    render();
+    syncStateText.textContent = next ? 'ON' : 'OFF';
+    syncSwitch.setAttribute('aria-checked', String(next));
+    syncSwitch.disabled = true;
 
     const res = await pushSyncPrefToRtdb(state.session.username, next);
     state.syncPrefBusy = false;
+    syncSwitch.disabled = false;
     if (!res.ok) {
       showToast('No connection');
     } else if (next) {
       triggerHistorySync();
     }
-    if (state.route === 'about') render();
   });
   syncMeta.appendChild(syncSwitch);
   syncRow.appendChild(syncMeta);
@@ -1141,7 +1146,8 @@ function renderAboutView() {
   hpRow.appendChild(el('span', 'meta-key', 'HIGH PRECISION'));
 
   const hpMeta = el('div', 'theme-toggle-meta');
-  hpMeta.appendChild(el('span', 'theme-toggle-state mono', state.highPrecision ? 'ON' : 'OFF'));
+  const hpStateText = el('span', 'theme-toggle-state mono', state.highPrecision ? 'ON' : 'OFF');
+  hpMeta.appendChild(hpStateText);
 
   const hpSwitch = el('button', 'switch');
   hpSwitch.type = 'button';
@@ -1154,7 +1160,8 @@ function renderAboutView() {
     const next = writeLocalHighPrecision(!state.highPrecision);
     state.highPrecision = next;
     state.calc = reduceCalculator(state.calc, { type: 'SET_HIGH_PRECISION', enabled: next });
-    render();
+    hpStateText.textContent = next ? 'ON' : 'OFF';
+    hpSwitch.setAttribute('aria-checked', String(next));
   });
   hpMeta.appendChild(hpSwitch);
   hpRow.appendChild(hpMeta);
@@ -1243,12 +1250,17 @@ function render() {
   sciGridRef = null;
   calcShellRef = null;
 
+  const prevMain = lastRenderedRoute === state.route ? appEl.querySelector('.page-main') : null;
+  const savedScrollTop = prevMain ? prevMain.scrollTop : 0;
+
   clearChildren(appEl);
 
   const isSignedIn = Boolean(state.session);
   const isCalc = Boolean(isSignedIn && state.route === 'calc');
   document.body.classList.toggle('is-app-view', isSignedIn);
   document.body.classList.toggle('is-calc-view', isCalc);
+
+  lastRenderedRoute = isSignedIn ? state.route : 'auth';
 
   if (!state.session) {
     appEl.appendChild(renderAuthView());
@@ -1257,11 +1269,15 @@ function render() {
 
   if (state.route === 'history') {
     appEl.appendChild(renderHistoryView());
+    const nextMain = appEl.querySelector('.page-main');
+    if (nextMain && savedScrollTop > 0) nextMain.scrollTop = savedScrollTop;
     return;
   }
 
   if (state.route === 'about') {
     appEl.appendChild(renderAboutView());
+    const nextMain = appEl.querySelector('.page-main');
+    if (nextMain && savedScrollTop > 0) nextMain.scrollTop = savedScrollTop;
     return;
   }
 
@@ -1422,6 +1438,11 @@ if ('serviceWorker' in navigator && window.location.protocol.startsWith('http'))
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
   });
+}
+
+// Always start on the calculator home page when the app opens or reloads.
+if (window.location.hash && window.location.hash !== '#/') {
+  history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/`);
 }
 
 // Initial render + ~500ms splash exit (skipped when ?autostart=1 for automated checks).
