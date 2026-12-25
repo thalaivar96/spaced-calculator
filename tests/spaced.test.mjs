@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 
 import {
   ERROR_UNDEFINED,
+  HP_MAX_INPUT_DIGITS,
+  buildExpressionSegments,
   computeDisplayFontSize,
+  computeExpressionFontSize,
   createInitialState,
   decimalAdd,
   decimalDiv,
@@ -174,6 +177,14 @@ test('display formatting and dynamic font shrink behave accurately at 360px', ()
   const longSize = computeDisplayFontSize('12,345,678,901,234', 328);
   assert.ok(longSize < shortSize);
   assert.ok(longSize >= 22);
+
+  // Smooth desktop interpolation across 400px..680px (no 6px cliff at 420px)
+  const expr419 = computeExpressionFontSize('12+30', 419);
+  const expr421 = computeExpressionFontSize('12+30', 421);
+  assert.ok(Math.abs(expr421 - expr419) < 0.2);
+  assert.equal(computeExpressionFontSize('12+30', 400), 42);
+  assert.equal(computeExpressionFontSize('12+30', 680), 48);
+  assert.ok(Math.abs(computeDisplayFontSize('42', 421) - computeDisplayFontSize('42', 419)) < 0.2);
 });
 
 test('date, time, and credential validation follow SPACED India defaults', () => {
@@ -393,4 +404,88 @@ test('tap-to-edit cursor edits middle digits, removes function atoms cleanly, an
   assert.equal(recalledSci.angleMode, 'DEG');
   assert.equal(recalledSci.preview, '0.5');
 });
+
+test('compact expression segments omit literal spaces around binary operators', () => {
+  const atoms = ['1', '2', '+', '3', '0'];
+  const spaced = buildExpressionSegments(atoms);
+  assert.equal(spaced.map((s) => s.text).join(''), '12 + 30');
+
+  const compact = buildExpressionSegments(atoms, { spaced: false });
+  assert.equal(compact.map((s) => s.text).join(''), '12+30');
+  const opSeg = compact.find((s) => s.kind === 'op');
+  assert.equal(opSeg?.text, '+');
+  assert.equal(opSeg?.atomIndex, 2);
+});
+
+test('high-precision mode defaults OFF and delivers exact 40-digit / BigInt math when ON', () => {
+  const init = createInitialState();
+  assert.equal(init.highPrecision, false);
+
+  // Standard 1 ÷ 3 gives 12 fractional digits
+  const stdDiv = applyActions([
+    { type: 'DIGIT', digit: '1' },
+    { type: 'OPERATOR', operator: '÷' },
+    { type: 'DIGIT', digit: '3' },
+  ]);
+  assert.equal(stdDiv.preview, '0.333333333333');
+
+  // Toggling HP ON re-evaluates live expression to 40 fractional digits
+  const hpDiv = reduceCalculator(stdDiv, { type: 'SET_HIGH_PRECISION', enabled: true });
+  assert.equal(hpDiv.highPrecision, true);
+  assert.equal(hpDiv.preview, `0.${'3'.repeat(40)}`);
+
+  // Evaluated expression also re-evaluates on toggle
+  const hpEq = reduceCalculator(hpDiv, { type: 'EQUALS' });
+  assert.equal(hpEq.display, `0.${'3'.repeat(40)}`);
+  const backStd = reduceCalculator(hpEq, { type: 'SET_HIGH_PRECISION', enabled: false });
+  assert.equal(backStd.display, '0.333333333333');
+
+  // Exact BigInt Newton-Raphson sqrt(2) to 40 fractional digits
+  let hpState = createInitialState('DEG', true);
+  for (const a of [
+    { type: 'INSERT_ATOMS', atoms: ['√('] },
+    { type: 'DIGIT', digit: '2' },
+    { type: 'PAREN', paren: ')' },
+  ]) {
+    hpState = reduceCalculator(hpState, a);
+  }
+  assert.equal(
+    hpState.preview,
+    '1.4142135623730950488016887242096980785697',
+  );
+
+  // Exact BigInt power 2^100 (no sci notation in HP mode below 10^50)
+  let powState = createInitialState('DEG', true);
+  for (const ch of '2^100') {
+    powState =
+      ch === '^'
+        ? reduceCalculator(powState, { type: 'INSERT_ATOMS', atoms: ['^'] })
+        : reduceCalculator(powState, { type: 'DIGIT', digit: ch });
+  }
+  assert.equal(powState.preview, '1267650600228229401496703205376');
+  assert.equal(
+    formatDisplayNumber(powState.preview, { highPrecision: true }),
+    '1,267,650,600,228,229,401,496,703,205,376',
+  );
+  // Same value uses scientific notation when HP is OFF
+  assert.equal(formatDisplayNumber(powState.preview, { highPrecision: false }), '1.2676506e+30');
+
+  // Exact BigInt factorial 50!
+  let factState = createInitialState('DEG', true);
+  factState = reduceCalculator(factState, { type: 'DIGIT', digit: '5' });
+  factState = reduceCalculator(factState, { type: 'DIGIT', digit: '0' });
+  factState = reduceCalculator(factState, { type: 'INSERT_ATOMS', atoms: ['!'] });
+  assert.equal(
+    factState.preview,
+    '30414093201713378043612608166064768844377641568960512000000000000',
+  );
+
+  // Input accepts up to HP_MAX_INPUT_DIGITS (64) digits when HP is ON
+  let longState = createInitialState('DEG', true);
+  for (let i = 0; i < HP_MAX_INPUT_DIGITS + 5; i += 1) {
+    longState = reduceCalculator(longState, { type: 'DIGIT', digit: '9' });
+  }
+  assert.equal(longState.atoms.length, HP_MAX_INPUT_DIGITS);
+});
+
 

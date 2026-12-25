@@ -597,10 +597,16 @@ body.is-calc-view {
   overflow: hidden;
 }
 
-.angle-badge {
+.display-badges {
   position: absolute;
   top: 4px;
   left: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.angle-badge {
   padding: 3px 6px;
   border-radius: 6px;
   font-size: 11px;
@@ -614,6 +620,16 @@ body.is-calc-view {
 .angle-badge:hover {
   color: var(--text-primary);
   background-color: var(--bg-surface);
+}
+
+.hp-badge {
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
 }
 
 .display-expression {
@@ -656,6 +672,7 @@ body.is-calc-view {
 
 .expr-op {
   color: var(--text-secondary);
+  margin: 0 0.14em;
 }
 
 .expr-eq {
@@ -663,6 +680,7 @@ body.is-calc-view {
   flex: 0 0 auto;
   white-space: pre;
   color: var(--text-tertiary);
+  margin-left: 0.2em;
 }
 
 .expr-caret {
@@ -718,6 +736,28 @@ body.is-calc-view {
 .display-readout.is-error {
   color: var(--semantic-error);
   letter-spacing: 0.01em;
+}
+
+.display-readout.is-hp-long {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  overflow-y: auto;
+  max-height: 82px;
+  line-height: 1.32;
+  letter-spacing: -0.015em;
+  text-align: right;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.display-readout.is-hp-long::-webkit-scrollbar {
+  width: 3px;
+}
+
+.display-readout.is-hp-long::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 3px;
 }
 
 /* Quiet toggle strip for collapsible scientific drawer */
@@ -964,6 +1004,18 @@ body.is-calc-view {
     gap: 10px;
   }
 
+  .display-expression {
+    min-height: 64px;
+  }
+
+  .display-expression.is-evaluated {
+    min-height: 28px;
+  }
+
+  .display-readout-btn {
+    min-height: 62px;
+  }
+
   .calc-pad-area {
     display: grid;
     grid-template-columns: 0fr 4fr;
@@ -1084,7 +1136,7 @@ body.is-calc-view {
     gap: 2px;
   }
 
-  .angle-badge {
+  .display-badges {
     top: 2px;
     left: 2px;
   }

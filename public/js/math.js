@@ -14,6 +14,32 @@ export const MAX_INPUT_DIGITS = 16;
 export const MAX_RESULT_FRACTION = 12;
 const DIV_PRECISION = 14;
 
+export const HP_MAX_INPUT_DIGITS = 64;
+export const HP_MAX_RESULT_FRACTION = 40;
+const HP_DIV_PRECISION = 44;
+const HP_PI = '3.141592653589793238462643383279502884197169';
+const HP_E = '2.718281828459045235360287471352662497757247';
+
+export function getPrecisionProfile(highPrecision = false) {
+  return highPrecision
+    ? {
+        maxInputDigits: HP_MAX_INPUT_DIGITS,
+        maxResultFraction: HP_MAX_RESULT_FRACTION,
+        divPrecision: HP_DIV_PRECISION,
+        maxFactorial: 500,
+        sciHigh: 50,
+        sciLow: -42,
+      }
+    : {
+        maxInputDigits: MAX_INPUT_DIGITS,
+        maxResultFraction: MAX_RESULT_FRACTION,
+        divPrecision: DIV_PRECISION,
+        maxFactorial: 170,
+        sciHigh: 12,
+        sciLow: -10,
+      };
+}
+
 export const FUNC_TOKENS = new Set([
   'sin(',
   'cos(',
@@ -132,22 +158,25 @@ function formatDecimal({ coeff, scale }, maxFraction = MAX_RESULT_FRACTION) {
   return neg ? `-${result}` : result;
 }
 
-export function normalizeNumberString(raw) {
+export function normalizeNumberString(raw, highPrecision = false) {
   if (raw === ERROR_UNDEFINED) return ERROR_UNDEFINED;
   const s = String(raw ?? '').trim();
   if (!s) return '0';
+  const { maxResultFraction } = getPrecisionProfile(highPrecision);
   try {
-    return formatDecimal(parseDecimal(s), MAX_RESULT_FRACTION);
+    return formatDecimal(parseDecimal(s), maxResultFraction);
   } catch {
     const n = Number(s.replaceAll('−', '-'));
     if (!Number.isFinite(n)) return ERROR_UNDEFINED;
-    return formatFloatResult(n);
+    return formatFloatResult(n, highPrecision);
   }
 }
 
-function formatFloatResult(num) {
+function formatFloatResult(num, highPrecision = false) {
   if (!Number.isFinite(num)) return ERROR_UNDEFINED;
   if (Object.is(num, -0) || Math.abs(num) === 0) return '0';
+
+  const { maxResultFraction } = getPrecisionProfile(highPrecision);
 
   // Clean tiny floating-point dust around 0 and integers (e.g. sin(180°), tan(45°)).
   const roundedInt = Math.round(num);
@@ -163,7 +192,7 @@ function formatFloatResult(num) {
   const asStr = clean.toString();
   if (asStr.includes('e') || asStr.includes('E')) {
     try {
-      return formatDecimal(parseDecimal(asStr), MAX_RESULT_FRACTION);
+      return formatDecimal(parseDecimal(asStr), maxResultFraction);
     } catch {
       return asStr.toLowerCase();
     }
@@ -171,34 +200,38 @@ function formatFloatResult(num) {
   return asStr;
 }
 
-export function decimalAdd(aStr, bStr) {
+export function decimalAdd(aStr, bStr, highPrecision = false) {
+  const { maxResultFraction } = getPrecisionProfile(highPrecision);
   const a = parseDecimal(aStr);
   const b = parseDecimal(bStr);
   const scale = Math.max(a.scale, b.scale);
   const aCoeff = a.coeff * 10n ** BigInt(scale - a.scale);
   const bCoeff = b.coeff * 10n ** BigInt(scale - b.scale);
-  return formatDecimal({ coeff: aCoeff + bCoeff, scale }, MAX_RESULT_FRACTION);
+  return formatDecimal({ coeff: aCoeff + bCoeff, scale }, maxResultFraction);
 }
 
-export function decimalSub(aStr, bStr) {
+export function decimalSub(aStr, bStr, highPrecision = false) {
+  const { maxResultFraction } = getPrecisionProfile(highPrecision);
   const a = parseDecimal(aStr);
   const b = parseDecimal(bStr);
   const scale = Math.max(a.scale, b.scale);
   const aCoeff = a.coeff * 10n ** BigInt(scale - a.scale);
   const bCoeff = b.coeff * 10n ** BigInt(scale - b.scale);
-  return formatDecimal({ coeff: aCoeff - bCoeff, scale }, MAX_RESULT_FRACTION);
+  return formatDecimal({ coeff: aCoeff - bCoeff, scale }, maxResultFraction);
 }
 
-export function decimalMul(aStr, bStr) {
+export function decimalMul(aStr, bStr, highPrecision = false) {
+  const { maxResultFraction } = getPrecisionProfile(highPrecision);
   const a = parseDecimal(aStr);
   const b = parseDecimal(bStr);
   return formatDecimal(
     { coeff: a.coeff * b.coeff, scale: a.scale + b.scale },
-    MAX_RESULT_FRACTION
+    maxResultFraction
   );
 }
 
-export function decimalDiv(aStr, bStr) {
+export function decimalDiv(aStr, bStr, highPrecision = false) {
+  const { maxResultFraction, divPrecision } = getPrecisionProfile(highPrecision);
   const a = parseDecimal(aStr);
   const b = parseDecimal(bStr);
   if (b.coeff === 0n) return ERROR_UNDEFINED;
@@ -208,7 +241,7 @@ export function decimalDiv(aStr, bStr) {
   const absA = a.coeff < 0n ? -a.coeff : a.coeff;
   const absB = b.coeff < 0n ? -b.coeff : b.coeff;
 
-  const targetScale = DIV_PRECISION;
+  const targetScale = divPrecision;
   const expShift = targetScale + b.scale - a.scale;
 
   let numerator;
@@ -227,25 +260,55 @@ export function decimalDiv(aStr, bStr) {
     q += 1n;
   }
 
-  return formatDecimal({ coeff: neg ? -q : q, scale: targetScale }, MAX_RESULT_FRACTION);
+  return formatDecimal({ coeff: neg ? -q : q, scale: targetScale }, maxResultFraction);
 }
 
-function decimalPow(baseStr, expStr) {
-  // Fast exact BigInt path for small non-negative integer exponents.
-  const bNum = Number(baseStr);
+function decimalSqrtBigInt(valStr, highPrecision = true) {
+  const { maxResultFraction, divPrecision } = getPrecisionProfile(highPrecision);
+  const parsed = parseDecimal(valStr);
+  if (parsed.coeff < 0n) return ERROR_UNDEFINED;
+  if (parsed.coeff === 0n) return '0';
+
+  const workScale = divPrecision;
+  const targetScaledExp = workScale * 2 - parsed.scale;
+  const scaled =
+    targetScaledExp >= 0
+      ? parsed.coeff * 10n ** BigInt(targetScaledExp)
+      : parsed.coeff / 10n ** BigInt(-targetScaledExp);
+
+  if (scaled === 0n) return '0';
+
+  // Integer Newton-Raphson sqrt(scaled).
+  let x = 1n << BigInt(Math.ceil(scaled.toString(2).length / 2));
+  for (let i = 0; i < 64; i += 1) {
+    const next = (x + scaled / x) >> 1n;
+    if (next === x || next === x - 1n) {
+      x = next;
+      break;
+    }
+    x = next;
+  }
+  return formatDecimal({ coeff: x, scale: workScale }, maxResultFraction);
+}
+
+function decimalPow(baseStr, expStr, highPrecision = false) {
+  const { maxResultFraction } = getPrecisionProfile(highPrecision);
   const eNum = Number(expStr);
-  if (!Number.isFinite(bNum) || !Number.isFinite(eNum)) return ERROR_UNDEFINED;
+  const bNum = Number(baseStr);
+  if (!Number.isFinite(eNum)) return ERROR_UNDEFINED;
   if (eNum === 0) return '1';
   if (bNum === 0 && eNum < 0) return ERROR_UNDEFINED;
 
-  if (/^-?\d+$/.test(expStr) && eNum > 0 && eNum <= 32) {
+  const maxExp = highPrecision ? 200 : 32;
+  const maxDigits = highPrecision ? 240 : 64;
+  if (/^-?\d+$/.test(expStr) && eNum > 0 && eNum <= maxExp) {
     try {
       const b = parseDecimal(baseStr);
       const totalDigits = b.coeff.toString().replace('-', '').length * eNum;
-      if (totalDigits <= 64 && b.scale * eNum <= 64) {
+      if (totalDigits <= maxDigits && b.scale * eNum <= maxDigits) {
         return formatDecimal(
           { coeff: b.coeff ** BigInt(eNum), scale: b.scale * eNum },
-          MAX_RESULT_FRACTION
+          maxResultFraction
         );
       }
     } catch {
@@ -253,27 +316,40 @@ function decimalPow(baseStr, expStr) {
     }
   }
 
+  if (!Number.isFinite(bNum)) return ERROR_UNDEFINED;
   const res = Math.pow(bNum, eNum);
-  return formatFloatResult(res);
+  return formatFloatResult(res, highPrecision);
 }
 
-function computeFactorial(valStr) {
+function computeFactorial(valStr, highPrecision = false) {
+  const { maxFactorial } = getPrecisionProfile(highPrecision);
   const n = Number(valStr);
-  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n) || n > 170) {
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n) || n > maxFactorial) {
     return ERROR_UNDEFINED;
   }
-  if (n <= 20) {
+  if (highPrecision || n <= 20) {
     let acc = 1n;
     for (let i = 2n; i <= BigInt(n); i += 1n) acc *= i;
     return acc.toString();
   }
   let acc = 1;
   for (let i = 2; i <= n; i += 1) acc *= i;
-  return formatFloatResult(acc);
+  return formatFloatResult(acc, false);
 }
 
-function applyUnaryFunc(fnToken, argStr, angleMode = 'DEG') {
+function applyUnaryFunc(fnToken, argStr, angleMode = 'DEG', highPrecision = false) {
   if (argStr === ERROR_UNDEFINED) return ERROR_UNDEFINED;
+
+  if (fnToken === 'abs(') {
+    return argStr.startsWith('-')
+      ? normalizeNumberString(argStr.slice(1), highPrecision)
+      : normalizeNumberString(argStr, highPrecision);
+  }
+
+  if (fnToken === '√(' && highPrecision) {
+    return decimalSqrtBigInt(argStr, true);
+  }
+
   const x = Number(String(argStr).replaceAll('−', '-'));
   if (!Number.isFinite(x)) return ERROR_UNDEFINED;
 
@@ -283,46 +359,44 @@ function applyUnaryFunc(fnToken, argStr, angleMode = 'DEG') {
 
   switch (fnToken) {
     case 'sin(':
-      return formatFloatResult(Math.sin(isDeg ? toRad(x) : x));
+      return formatFloatResult(Math.sin(isDeg ? toRad(x) : x), highPrecision);
     case 'cos(':
-      return formatFloatResult(Math.cos(isDeg ? toRad(x) : x));
+      return formatFloatResult(Math.cos(isDeg ? toRad(x) : x), highPrecision);
     case 'tan(': {
       const rad = isDeg ? toRad(x) : x;
       if (Math.abs(Math.cos(rad)) < 1e-12) return ERROR_UNDEFINED;
-      return formatFloatResult(Math.tan(rad));
+      return formatFloatResult(Math.tan(rad), highPrecision);
     }
     case 'sin⁻¹(':
       if (x < -1 || x > 1) return ERROR_UNDEFINED;
-      return formatFloatResult(isDeg ? fromRad(Math.asin(x)) : Math.asin(x));
+      return formatFloatResult(isDeg ? fromRad(Math.asin(x)) : Math.asin(x), highPrecision);
     case 'cos⁻¹(':
       if (x < -1 || x > 1) return ERROR_UNDEFINED;
-      return formatFloatResult(isDeg ? fromRad(Math.acos(x)) : Math.acos(x));
+      return formatFloatResult(isDeg ? fromRad(Math.acos(x)) : Math.acos(x), highPrecision);
     case 'tan⁻¹(':
-      return formatFloatResult(isDeg ? fromRad(Math.atan(x)) : Math.atan(x));
+      return formatFloatResult(isDeg ? fromRad(Math.atan(x)) : Math.atan(x), highPrecision);
     case 'ln(':
       if (x <= 0) return ERROR_UNDEFINED;
-      return formatFloatResult(Math.log(x));
+      return formatFloatResult(Math.log(x), highPrecision);
     case 'log(':
       if (x <= 0) return ERROR_UNDEFINED;
-      return formatFloatResult(Math.log10(x));
+      return formatFloatResult(Math.log10(x), highPrecision);
     case '√(':
       if (x < 0) return ERROR_UNDEFINED;
-      return formatFloatResult(Math.sqrt(x));
-    case 'abs(':
-      return argStr.startsWith('-') ? argStr.slice(1) : normalizeNumberString(argStr);
+      return formatFloatResult(Math.sqrt(x), highPrecision);
     default:
       return ERROR_UNDEFINED;
   }
 }
 
-export function evaluateBinary(left, operator, right) {
+export function evaluateBinary(left, operator, right, highPrecision = false) {
   const op = normalizeOperator(operator);
-  if (op === OPERATORS.ADD) return decimalAdd(left, right);
-  if (op === OPERATORS.SUB) return decimalSub(left, right);
-  if (op === OPERATORS.MUL) return decimalMul(left, right);
-  if (op === OPERATORS.DIV) return decimalDiv(left, right);
-  if (op === OPERATORS.POW) return decimalPow(left, right);
-  return normalizeNumberString(right);
+  if (op === OPERATORS.ADD) return decimalAdd(left, right, highPrecision);
+  if (op === OPERATORS.SUB) return decimalSub(left, right, highPrecision);
+  if (op === OPERATORS.MUL) return decimalMul(left, right, highPrecision);
+  if (op === OPERATORS.DIV) return decimalDiv(left, right, highPrecision);
+  if (op === OPERATORS.POW) return decimalPow(left, right, highPrecision);
+  return normalizeNumberString(right, highPrecision);
 }
 
 export function negateValue(raw) {
@@ -333,14 +407,14 @@ export function negateValue(raw) {
   return `-${s}`;
 }
 
-export function computePercent(current, pendingLeft, pendingOp) {
+export function computePercent(current, pendingLeft, pendingOp, highPrecision = false) {
   if (current === ERROR_UNDEFINED) return '0';
-  const ratio = decimalDiv(current, '100');
+  const ratio = decimalDiv(current, '100', highPrecision);
   if (
     pendingLeft !== null &&
     (pendingOp === OPERATORS.ADD || pendingOp === OPERATORS.SUB)
   ) {
-    return decimalMul(pendingLeft, ratio);
+    return decimalMul(pendingLeft, ratio, highPrecision);
   }
   return ratio;
 }
@@ -434,17 +508,17 @@ function trimTrailingOperators(tokens) {
   return work;
 }
 
-function parseNumberLiteralToExact(raw) {
+function parseNumberLiteralToExact(raw, highPrecision = false) {
   // Exact decimal strings stay exact; scientific notation or floats also normalize safely.
-  return normalizeNumberString(raw);
+  return normalizeNumberString(raw, highPrecision);
 }
 
 /**
  * Evaluate an atom array using exact BigInt decimal arithmetic for + − × ÷
- * and bounded Math precision for scientific functions.
+ * (plus 40-digit √, π, e, and up to 500! when highPrecision is enabled).
  * Returns { ok: true, value } | { ok: false, value: 'Undefined' } | null (incomplete / single literal).
  */
-export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true } = {}) {
+export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true, highPrecision = false } = {}) {
   if (!Array.isArray(atoms) || atoms.length === 0) return null;
 
   const rawTokens = lexAtoms(atoms);
@@ -481,7 +555,7 @@ export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true } = {
         errorHit = true;
         return ERROR_UNDEFINED;
       }
-      left = evaluateBinary(left, op, right);
+      left = evaluateBinary(left, op, right, highPrecision);
       if (left === ERROR_UNDEFINED) errorHit = true;
     }
     return left;
@@ -496,7 +570,7 @@ export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true } = {
         errorHit = true;
         return ERROR_UNDEFINED;
       }
-      left = evaluateBinary(left, op, right);
+      left = evaluateBinary(left, op, right, highPrecision);
       if (left === ERROR_UNDEFINED) errorHit = true;
     }
     return left;
@@ -527,7 +601,7 @@ export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true } = {
         errorHit = true;
         return ERROR_UNDEFINED;
       }
-      base = decimalPow(base, exp);
+      base = decimalPow(base, exp, highPrecision);
       if (base === ERROR_UNDEFINED) errorHit = true;
     }
     return base;
@@ -541,7 +615,7 @@ export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true } = {
         errorHit = true;
         return ERROR_UNDEFINED;
       }
-      val = computeFactorial(val);
+      val = computeFactorial(val, highPrecision);
       if (val === ERROR_UNDEFINED) errorHit = true;
     }
     return val;
@@ -553,11 +627,14 @@ export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true } = {
 
     if (t.type === 'num') {
       consume();
-      return parseNumberLiteralToExact(t.value);
+      return parseNumberLiteralToExact(t.value, highPrecision);
     }
 
     if (t.type === 'const') {
       consume();
+      if (highPrecision) {
+        return t.value === 'π' ? HP_PI : HP_E;
+      }
       return t.value === 'π'
         ? String(Math.PI)
         : String(Math.E);
@@ -583,7 +660,7 @@ export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true } = {
       const arg = parseAddSub();
       if (peek()?.type === 'rparen') consume();
       if (arg === ERROR_UNDEFINED) return ERROR_UNDEFINED;
-      const res = applyUnaryFunc(fnTok, arg, angleMode);
+      const res = applyUnaryFunc(fnTok, arg, angleMode, highPrecision);
       if (res === ERROR_UNDEFINED) errorHit = true;
       return res;
     }
@@ -640,7 +717,7 @@ function isUnaryMinusAt(atoms, index) {
  * Build per-atom display segments with accurate grouping commas for integer runs.
  * Each segment maps 1-to-1 to an atom index `atomIndex` for exact tap-to-edit cursor placement.
  */
-export function buildExpressionSegments(atoms) {
+export function buildExpressionSegments(atoms, { spaced = true } = {}) {
   if (!Array.isArray(atoms) || atoms.length === 0) {
     return [];
   }
@@ -687,7 +764,7 @@ export function buildExpressionSegments(atoms) {
       } else if (isUnaryMinusAt(atoms, idx)) {
         segments.push({ atomIndex: idx, text: OPERATORS.SUB, kind: 'unary' });
       } else {
-        segments.push({ atomIndex: idx, text: ` ${a} `, kind: 'op' });
+        segments.push({ atomIndex: idx, text: spaced ? ` ${a} ` : a, kind: 'op' });
       }
     } else if (isFuncToken(a)) {
       segments.push({ atomIndex: idx, text: a, kind: 'func' });
@@ -754,8 +831,8 @@ export function parseExpressionStringToAtoms(raw) {
   return atoms;
 }
 
-export function valueStringToAtoms(raw) {
-  const norm = normalizeNumberString(raw);
+export function valueStringToAtoms(raw, highPrecision = false) {
+  const norm = normalizeNumberString(raw, highPrecision);
   if (norm === ERROR_UNDEFINED || norm === '0') return [];
   const atoms = [];
   for (const ch of norm) {
@@ -764,10 +841,12 @@ export function valueStringToAtoms(raw) {
   return atoms;
 }
 
-export function formatDisplayNumber(raw, { preserveTyping = false } = {}) {
+export function formatDisplayNumber(raw, { preserveTyping = false, highPrecision = false } = {}) {
   if (raw === ERROR_UNDEFINED) return ERROR_UNDEFINED;
   const str = String(raw ?? '0').replaceAll('−', '-');
   if (!str) return '0';
+
+  const { sciHigh, sciLow } = getPrecisionProfile(highPrecision);
 
   if (!preserveTyping) {
     try {
@@ -775,10 +854,10 @@ export function formatDisplayNumber(raw, { preserveTyping = false } = {}) {
       if (parsed.coeff !== 0n) {
         const absDigits = (parsed.coeff < 0n ? -parsed.coeff : parsed.coeff).toString();
         const order = absDigits.length - 1 - parsed.scale;
-        if (order >= 12 || order <= -10) {
+        if (order >= sciHigh || order <= sciLow) {
           const neg = parsed.coeff < 0n ? '-' : '';
           const mantissaRaw =
-            absDigits.length > 1 ? `${absDigits[0]}.${absDigits.slice(1, 8)}` : absDigits[0];
+            absDigits.length > 1 ? `${absDigits[0]}.${absDigits.slice(1, highPrecision ? 16 : 8)}` : absDigits[0];
           const mantissa = mantissaRaw.includes('.')
             ? mantissaRaw.replace(/0+$/, '').replace(/\.$/, '')
             : mantissaRaw;
@@ -839,7 +918,7 @@ function countDigitsInSpan(atoms, start, end) {
   return count;
 }
 
-function detectTrailingBinary(atoms) {
+function detectTrailingBinary(atoms, highPrecision = false) {
   // Check if atoms end with a simple `<op> <number>` so repeated '=' works naturally.
   const n = atoms.length;
   if (n < 2) return null;
@@ -852,12 +931,12 @@ function detectTrailingBinary(atoms) {
   if (!operand || i < 0 || !isOperatorToken(atoms[i])) return null;
   const op = atoms[i];
   if (op === OPERATORS.POW) return null;
-  return { op, operand: normalizeNumberString(operand) };
+  return { op, operand: normalizeNumberString(operand, highPrecision) };
 }
 
-function buildStateFromAtoms(atoms, cursor, angleMode = 'DEG', extras = {}) {
+function buildStateFromAtoms(atoms, cursor, angleMode = 'DEG', highPrecision = false, extras = {}) {
   const safeCursor = Math.max(0, Math.min(atoms.length, cursor));
-  const evalResult = evaluateAtoms(atoms, { angleMode, requireOp: true });
+  const evalResult = evaluateAtoms(atoms, { angleMode, requireOp: true, highPrecision });
   const expression = formatExpressionAtoms(atoms);
   const prevAtom = safeCursor > 0 ? atoms[safeCursor - 1] : null;
   const pendingOperator = prevAtom && isOperatorToken(prevAtom) ? prevAtom : null;
@@ -869,6 +948,7 @@ function buildStateFromAtoms(atoms, cursor, angleMode = 'DEG', extras = {}) {
     atoms,
     cursor: safeCursor,
     angleMode,
+    highPrecision: Boolean(highPrecision),
     display: evalResult ? evalResult.value : fallbackDisplay || '0',
     preview: evalResult ? evalResult.value : '',
     expression,
@@ -881,11 +961,12 @@ function buildStateFromAtoms(atoms, cursor, angleMode = 'DEG', extras = {}) {
   };
 }
 
-export function createInitialState(angleMode = 'DEG') {
+export function createInitialState(angleMode = 'DEG', highPrecision = false) {
   return {
     atoms: [],
     cursor: 0,
     angleMode,
+    highPrecision: Boolean(highPrecision),
     display: '0',
     preview: '',
     expression: '0',
@@ -903,10 +984,29 @@ export function createInitialState(angleMode = 'DEG') {
  */
 export function reduceCalculator(prevState, action) {
   const angleMode = prevState.angleMode || 'DEG';
-  const base = { ...prevState, angleMode, historyEntry: null };
+  const highPrecision = Boolean(prevState.highPrecision);
+  const { maxInputDigits } = getPrecisionProfile(highPrecision);
+  const base = { ...prevState, angleMode, highPrecision, historyEntry: null };
 
   if (action.type === 'CLEAR') {
-    return createInitialState(angleMode);
+    return createInitialState(angleMode, highPrecision);
+  }
+
+  if (action.type === 'SET_HIGH_PRECISION') {
+    const nextHp = Boolean(action.enabled);
+    if (base.evaluated && base.atoms.length > 0) {
+      const re = evaluateAtoms(base.atoms, { angleMode, requireOp: true, highPrecision: nextHp });
+      if (re) {
+        return {
+          ...base,
+          highPrecision: nextHp,
+          display: re.value,
+          preview: re.value,
+          error: !re.ok,
+        };
+      }
+    }
+    return buildStateFromAtoms(base.atoms, base.cursor, angleMode, nextHp);
   }
 
   if (action.type === 'TOGGLE_ANGLE_MODE') {
@@ -914,7 +1014,7 @@ export function reduceCalculator(prevState, action) {
     if (base.evaluated) {
       // Re-evaluate completed expression in the new angle mode if it exists.
       if (base.atoms.length > 0) {
-        const re = evaluateAtoms(base.atoms, { angleMode: nextMode, requireOp: true });
+        const re = evaluateAtoms(base.atoms, { angleMode: nextMode, requireOp: true, highPrecision });
         if (re) {
           return {
             ...base,
@@ -927,14 +1027,14 @@ export function reduceCalculator(prevState, action) {
       }
       return { ...base, angleMode: nextMode };
     }
-    return buildStateFromAtoms(base.atoms, base.cursor, nextMode);
+    return buildStateFromAtoms(base.atoms, base.cursor, nextMode, highPrecision);
   }
 
   if (action.type === 'SET_CURSOR') {
     const pos = Math.max(0, Math.min(base.atoms.length, Number(action.cursor) || 0));
     if (base.evaluated) {
       // Tapping inside a completed expression seamlessly re-enters live edit mode at that position!
-      return buildStateFromAtoms([...base.atoms], pos, angleMode);
+      return buildStateFromAtoms([...base.atoms], pos, angleMode, highPrecision);
     }
     return {
       ...base,
@@ -947,7 +1047,7 @@ export function reduceCalculator(prevState, action) {
     const delta = action.delta === -1 ? -1 : 1;
     if (base.evaluated) {
       const target = delta < 0 ? base.atoms.length : base.atoms.length;
-      return buildStateFromAtoms([...base.atoms], target, angleMode);
+      return buildStateFromAtoms([...base.atoms], target, angleMode, highPrecision);
     }
     const nextPos = Math.max(0, Math.min(base.atoms.length, base.cursor + delta));
     return {
@@ -959,17 +1059,18 @@ export function reduceCalculator(prevState, action) {
   }
 
   if (action.type === 'LOAD_VALUE') {
-    const val = normalizeNumberString(action.value);
-    if (val === ERROR_UNDEFINED) return createInitialState(angleMode);
+    const val = normalizeNumberString(action.value, highPrecision);
+    if (val === ERROR_UNDEFINED) return createInitialState(angleMode, highPrecision);
     const exprAtoms = action.atoms
       ? [...action.atoms]
       : action.expression
         ? parseExpressionStringToAtoms(action.expression)
-        : valueStringToAtoms(val);
+        : valueStringToAtoms(val, highPrecision);
     return {
       atoms: exprAtoms,
       cursor: exprAtoms.length,
       angleMode: action.angleMode || angleMode,
+      highPrecision,
       display: val,
       preview: val,
       expression: `${formatExpressionAtoms(exprAtoms)} =`,
@@ -987,8 +1088,8 @@ export function reduceCalculator(prevState, action) {
     const rawAtoms = Array.isArray(action.atoms) && action.atoms.length > 0
       ? [...action.atoms]
       : parseExpressionStringToAtoms(action.expression);
-    if (rawAtoms.length === 0) return createInitialState(nextMode);
-    return buildStateFromAtoms(rawAtoms, rawAtoms.length, nextMode);
+    if (rawAtoms.length === 0) return createInitialState(nextMode, highPrecision);
+    return buildStateFromAtoms(rawAtoms, rawAtoms.length, nextMode, highPrecision);
   }
 
   if (action.type === 'DIGIT') {
@@ -996,12 +1097,12 @@ export function reduceCalculator(prevState, action) {
     if (!/^[0-9]$/.test(digit)) return base;
 
     if (base.evaluated) {
-      return buildStateFromAtoms(digit === '0' ? ['0'] : [digit], 1, angleMode);
+      return buildStateFromAtoms(digit === '0' ? ['0'] : [digit], 1, angleMode, highPrecision);
     }
 
     const atoms = [...base.atoms];
     const span = findNumberSpanContaining(atoms, base.cursor);
-    if (countDigitsInSpan(atoms, span.start, span.end) >= MAX_INPUT_DIGITS) {
+    if (countDigitsInSpan(atoms, span.start, span.end) >= maxInputDigits) {
       return base;
     }
 
@@ -1012,16 +1113,16 @@ export function reduceCalculator(prevState, action) {
       base.cursor === span.end
     ) {
       atoms[span.start] = digit;
-      return buildStateFromAtoms(atoms, span.start + 1, angleMode);
+      return buildStateFromAtoms(atoms, span.start + 1, angleMode, highPrecision);
     }
 
     atoms.splice(base.cursor, 0, digit);
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'DECIMAL') {
     if (base.evaluated) {
-      return buildStateFromAtoms(['0', '.'], 2, angleMode);
+      return buildStateFromAtoms(['0', '.'], 2, angleMode, highPrecision);
     }
     const atoms = [...base.atoms];
     const span = findNumberSpanContaining(atoms, base.cursor);
@@ -1031,10 +1132,10 @@ export function reduceCalculator(prevState, action) {
     const prev = base.cursor > 0 ? atoms[base.cursor - 1] : null;
     if (!prev || !/^[0-9]$/.test(prev)) {
       atoms.splice(base.cursor, 0, '0', '.');
-      return buildStateFromAtoms(atoms, base.cursor + 2, angleMode);
+      return buildStateFromAtoms(atoms, base.cursor + 2, angleMode, highPrecision);
     }
     atoms.splice(base.cursor, 0, '.');
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'INSERT_ATOMS') {
@@ -1048,20 +1149,19 @@ export function reduceCalculator(prevState, action) {
       (first === OPERATORS.POW || first === '!' || first === ')');
 
     if (base.evaluated && !shouldChainFromEvaluated) {
-      // Allow wrapping result for x² / 1/x? When inserting '1/x' or 'func', start fresh.
       if (action.wrapResult && !base.error && base.display !== ERROR_UNDEFINED) {
-        const resAtoms = valueStringToAtoms(base.display);
+        const resAtoms = valueStringToAtoms(base.display, highPrecision);
         const safeRes = resAtoms.length > 0 ? resAtoms : ['0'];
         if (action.wrapResult === 'func') {
           const nextAtoms = [first, ...safeRes, ')'];
-          return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode);
+          return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode, highPrecision);
         }
       }
-      return buildStateFromAtoms([...insertList], insertList.length, angleMode);
+      return buildStateFromAtoms([...insertList], insertList.length, angleMode, highPrecision);
     }
 
     const baseAtoms = shouldChainFromEvaluated
-      ? (valueStringToAtoms(base.display).length > 0 ? valueStringToAtoms(base.display) : ['0'])
+      ? (valueStringToAtoms(base.display, highPrecision).length > 0 ? valueStringToAtoms(base.display, highPrecision) : ['0'])
       : [...base.atoms];
     const cursorPos = shouldChainFromEvaluated ? baseAtoms.length : base.cursor;
 
@@ -1072,7 +1172,7 @@ export function reduceCalculator(prevState, action) {
         prev && (isDigitOrDot(prev) || isConstToken(prev) || prev === ')' || prev === '!');
       const seq = hasValueBefore ? ['^', '(', '−', '1', ')'] : ['1', '÷', '('];
       baseAtoms.splice(cursorPos, 0, ...seq);
-      return buildStateFromAtoms(baseAtoms, cursorPos + seq.length, angleMode);
+      return buildStateFromAtoms(baseAtoms, cursorPos + seq.length, angleMode, highPrecision);
     }
 
     // Avoid duplicate consecutive '!' or leading '!' with nothing before it.
@@ -1084,23 +1184,23 @@ export function reduceCalculator(prevState, action) {
     }
 
     baseAtoms.splice(cursorPos, 0, ...insertList);
-    return buildStateFromAtoms(baseAtoms, cursorPos + insertList.length, angleMode);
+    return buildStateFromAtoms(baseAtoms, cursorPos + insertList.length, angleMode, highPrecision);
   }
 
   if (action.type === 'PAREN') {
     const p = action.paren;
     if (p !== '(' && p !== ')') return base;
     if (base.evaluated) {
-      return p === '(' ? buildStateFromAtoms(['('], 1, angleMode) : base;
+      return p === '(' ? buildStateFromAtoms(['('], 1, angleMode, highPrecision) : base;
     }
     const atoms = [...base.atoms];
     atoms.splice(base.cursor, 0, p);
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'BACKSPACE') {
     if (base.evaluated) {
-      return createInitialState(angleMode);
+      return createInitialState(angleMode, highPrecision);
     }
     if (base.cursor <= 0 || base.atoms.length === 0) {
       return base;
@@ -1109,22 +1209,22 @@ export function reduceCalculator(prevState, action) {
     atoms.splice(base.cursor - 1, 1);
     const nextCursor = base.cursor - 1;
     if (atoms.length === 0) {
-      return createInitialState(angleMode);
+      return createInitialState(angleMode, highPrecision);
     }
-    return buildStateFromAtoms(atoms, nextCursor, angleMode);
+    return buildStateFromAtoms(atoms, nextCursor, angleMode, highPrecision);
   }
 
   if (action.type === 'NEGATE') {
     if (base.error && base.evaluated) {
-      return createInitialState(angleMode);
+      return createInitialState(angleMode, highPrecision);
     }
     if (base.evaluated) {
       const next = negateValue(base.display);
-      const nextAtoms = valueStringToAtoms(next);
-      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode);
+      const nextAtoms = valueStringToAtoms(next, highPrecision);
+      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode, highPrecision);
     }
     if (base.atoms.length === 0) {
-      return createInitialState(angleMode);
+      return createInitialState(angleMode, highPrecision);
     }
 
     const atoms = [...base.atoms];
@@ -1134,7 +1234,6 @@ export function reduceCalculator(prevState, action) {
     }
 
     const beforeIdx = span.start - 1;
-    // Unwrap `(−<num>)` if already negated inside parens.
     if (
       beforeIdx >= 1 &&
       atoms[beforeIdx] === OPERATORS.SUB &&
@@ -1143,32 +1242,29 @@ export function reduceCalculator(prevState, action) {
     ) {
       atoms.splice(span.end, 1);
       atoms.splice(beforeIdx - 1, 2);
-      return buildStateFromAtoms(atoms, base.cursor - 2, angleMode);
+      return buildStateFromAtoms(atoms, base.cursor - 2, angleMode, highPrecision);
     }
-    // Toggle plain leading unary minus.
     if (beforeIdx >= 0 && isUnaryMinusAt(atoms, beforeIdx)) {
       atoms.splice(beforeIdx, 1);
-      return buildStateFromAtoms(atoms, base.cursor - 1, angleMode);
+      return buildStateFromAtoms(atoms, base.cursor - 1, angleMode, highPrecision);
     }
-    // After a binary operator, wrap as `(−<num>)` for clean unambiguous reading.
     if (beforeIdx >= 0 && isOperatorToken(atoms[beforeIdx])) {
       atoms.splice(span.end, 0, ')');
       atoms.splice(span.start, 0, '(', OPERATORS.SUB);
-      return buildStateFromAtoms(atoms, base.cursor + 3, angleMode);
+      return buildStateFromAtoms(atoms, base.cursor + 3, angleMode, highPrecision);
     }
-    // Otherwise prefix unary minus.
     atoms.splice(span.start, 0, OPERATORS.SUB);
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'PERCENT') {
     if (base.error && base.evaluated) {
-      return createInitialState(angleMode);
+      return createInitialState(angleMode, highPrecision);
     }
     if (base.evaluated) {
-      const next = computePercent(base.display, null, null);
-      const nextAtoms = valueStringToAtoms(next);
-      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode);
+      const next = computePercent(base.display, null, null, highPrecision);
+      const nextAtoms = valueStringToAtoms(next, highPrecision);
+      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode, highPrecision);
     }
     const atoms = [...base.atoms];
     const span = findNumberSpanEndingAt(atoms, base.cursor);
@@ -1181,17 +1277,17 @@ export function reduceCalculator(prevState, action) {
     if (span.start >= 2 && (atoms[span.start - 1] === OPERATORS.ADD || atoms[span.start - 1] === OPERATORS.SUB)) {
       pendingOp = atoms[span.start - 1];
       const prefixAtoms = atoms.slice(0, span.start - 1);
-      const prefixEval = evaluateAtoms(prefixAtoms, { angleMode, requireOp: false });
+      const prefixEval = evaluateAtoms(prefixAtoms, { angleMode, requireOp: false, highPrecision });
       if (prefixEval && prefixEval.ok) {
         pendingLeft = prefixEval.value;
       }
     }
 
-    const computed = computePercent(currentStr, pendingLeft, pendingOp);
-    const replacement = valueStringToAtoms(computed);
+    const computed = computePercent(currentStr, pendingLeft, pendingOp, highPrecision);
+    const replacement = valueStringToAtoms(computed, highPrecision);
     const safeRepl = replacement.length > 0 ? replacement : ['0'];
     atoms.splice(span.start, span.end - span.start, ...safeRepl);
-    return buildStateFromAtoms(atoms, span.start + safeRepl.length, angleMode);
+    return buildStateFromAtoms(atoms, span.start + safeRepl.length, angleMode, highPrecision);
   }
 
   if (action.type === 'OPERATOR') {
@@ -1200,38 +1296,36 @@ export function reduceCalculator(prevState, action) {
     if (base.error && base.evaluated) return base;
 
     if (base.evaluated) {
-      const startAtoms = valueStringToAtoms(base.display);
+      const startAtoms = valueStringToAtoms(base.display, highPrecision);
       const prefix = startAtoms.length > 0 ? startAtoms : ['0'];
       const nextAtoms = [...prefix, nextOp];
-      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode);
+      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode, highPrecision);
     }
 
     const atoms = [...base.atoms];
     if (atoms.length === 0) {
       if (nextOp === OPERATORS.SUB) {
-        return buildStateFromAtoms([OPERATORS.SUB], 1, angleMode);
+        return buildStateFromAtoms([OPERATORS.SUB], 1, angleMode, highPrecision);
       }
-      return buildStateFromAtoms(['0', nextOp], 2, angleMode);
+      return buildStateFromAtoms(['0', nextOp], 2, angleMode, highPrecision);
     }
 
     const prev = base.cursor > 0 ? atoms[base.cursor - 1] : null;
-    // Allow unary minus immediately after '(', function opener, or '^'.
     if (
       nextOp === OPERATORS.SUB &&
       (!prev || prev === '(' || isFuncToken(prev) || prev === OPERATORS.POW)
     ) {
       atoms.splice(base.cursor, 0, OPERATORS.SUB);
-      return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
+      return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
     }
 
-    // Operator swap when user hits another binary operator consecutively.
     if (prev && isOperatorToken(prev) && !(prev === OPERATORS.SUB && isUnaryMinusAt(atoms, base.cursor - 1))) {
       atoms[base.cursor - 1] = nextOp;
-      return buildStateFromAtoms(atoms, base.cursor, angleMode);
+      return buildStateFromAtoms(atoms, base.cursor, angleMode, highPrecision);
     }
 
     atoms.splice(base.cursor, 0, nextOp);
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'EQUALS') {
@@ -1239,16 +1333,16 @@ export function reduceCalculator(prevState, action) {
 
     // Repeated "=" re-applies last trailing binary op & operand cleanly.
     if (base.evaluated && base.lastOperator !== null && base.lastOperand !== null) {
-      const left = normalizeNumberString(base.display);
-      const leftAtoms = valueStringToAtoms(left).length > 0 ? valueStringToAtoms(left) : ['0'];
-      const rightAtoms = valueStringToAtoms(base.lastOperand).length > 0 ? valueStringToAtoms(base.lastOperand) : ['0'];
+      const left = normalizeNumberString(base.display, highPrecision);
+      const leftAtoms = valueStringToAtoms(left, highPrecision).length > 0 ? valueStringToAtoms(left, highPrecision) : ['0'];
+      const rightAtoms = valueStringToAtoms(base.lastOperand, highPrecision).length > 0 ? valueStringToAtoms(base.lastOperand, highPrecision) : ['0'];
       const exprAtoms = [...leftAtoms, base.lastOperator, ...rightAtoms];
       const exprText = formatExpressionAtoms(exprAtoms);
-      const res = evaluateBinary(left, base.lastOperator, base.lastOperand);
+      const res = evaluateBinary(left, base.lastOperator, base.lastOperand, highPrecision);
 
       if (res === ERROR_UNDEFINED) {
         return {
-          ...createInitialState(angleMode),
+          ...createInitialState(angleMode, highPrecision),
           atoms: exprAtoms,
           cursor: exprAtoms.length,
           display: ERROR_UNDEFINED,
@@ -1263,6 +1357,7 @@ export function reduceCalculator(prevState, action) {
         atoms: exprAtoms,
         cursor: exprAtoms.length,
         angleMode,
+        highPrecision,
         display: res,
         preview: res,
         expression: `${exprText} =`,
@@ -1275,7 +1370,7 @@ export function reduceCalculator(prevState, action) {
           expression: exprText,
           rawAtoms: exprAtoms,
           angleMode,
-          result: formatDisplayNumber(res),
+          result: formatDisplayNumber(res, { highPrecision }),
           rawResult: res,
         },
       };
@@ -1288,15 +1383,15 @@ export function reduceCalculator(prevState, action) {
     }
     if (cleanAtoms.length === 0) return base;
 
-    const evalResult = evaluateAtoms(cleanAtoms, { angleMode, requireOp: true });
+    const evalResult = evaluateAtoms(cleanAtoms, { angleMode, requireOp: true, highPrecision });
     if (!evalResult) return base;
 
     const exprText = formatExpressionAtoms(cleanAtoms);
-    const trailing = detectTrailingBinary(cleanAtoms);
+    const trailing = detectTrailingBinary(cleanAtoms, highPrecision);
 
     if (!evalResult.ok) {
       return {
-        ...createInitialState(angleMode),
+        ...createInitialState(angleMode, highPrecision),
         atoms: cleanAtoms,
         cursor: cleanAtoms.length,
         display: ERROR_UNDEFINED,
@@ -1311,6 +1406,7 @@ export function reduceCalculator(prevState, action) {
       atoms: cleanAtoms,
       cursor: cleanAtoms.length,
       angleMode,
+      highPrecision,
       display: evalResult.value,
       preview: evalResult.value,
       expression: `${exprText} =`,
@@ -1323,13 +1419,18 @@ export function reduceCalculator(prevState, action) {
         expression: exprText,
         rawAtoms: cleanAtoms,
         angleMode,
-        result: formatDisplayNumber(evalResult.value),
+        result: formatDisplayNumber(evalResult.value, { highPrecision }),
         rawResult: evalResult.value,
       },
     };
   }
 
   return base;
+}
+
+function lerpClamped(value, inMin, inMax, outMin, outMax) {
+  const t = Math.max(0, Math.min(1, (value - inMin) / (inMax - inMin)));
+  return outMin + (outMax - outMin) * t;
 }
 
 /**
@@ -1339,8 +1440,8 @@ export function computeExpressionFontSize(text, containerWidth = 360) {
   const len = Math.max(1, String(text || '0').length);
   const available = Math.max(240, containerWidth - 20);
   const maxForSize = available / (len * 0.63);
-  const baseMax = containerWidth >= 420 ? 48 : 42;
-  return Math.round(Math.max(20, Math.min(baseMax, maxForSize)));
+  const baseMax = lerpClamped(containerWidth, 400, 680, 42, 48);
+  return Math.round(Math.max(20, Math.min(baseMax, maxForSize)) * 100) / 100;
 }
 
 /**
@@ -1350,6 +1451,6 @@ export function computeDisplayFontSize(text, containerWidth = 360) {
   const len = Math.max(1, String(text || '0').length);
   const available = Math.max(240, containerWidth - 20);
   const maxForSize = available / (len * 0.63);
-  const baseMax = containerWidth >= 420 ? 52 : 46;
-  return Math.round(Math.max(22, Math.min(baseMax, maxForSize)));
+  const baseMax = lerpClamped(containerWidth, 400, 680, 46, 52);
+  return Math.round(Math.max(22, Math.min(baseMax, maxForSize)) * 100) / 100;
 }

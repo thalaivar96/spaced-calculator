@@ -23,11 +23,30 @@ import {
 } from './math.js';
 import { THEME_DARK, applyTheme, readTheme, toggleTheme } from './theme.js';
 
-const APP_VERSION = 'v0.1.0';
-const APP_STATUS_BADGE = '[ H ]';
+const APP_VERSION = 'v1.0.0';
+const APP_STATUS_BADGE = '[ He ]';
 const APP_LAUNCH_DATE = '25/12/2026';
 const SOURCE_URL = 'https://github.com/spaced-apps/calculator';
 const SPLASH_DURATION_MS = 500;
+const HIGH_PRECISION_STORAGE_KEY = 'spaced:calculator:highPrecision';
+
+function readLocalHighPrecision() {
+  try {
+    return localStorage.getItem(HIGH_PRECISION_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function writeLocalHighPrecision(enabled) {
+  const next = Boolean(enabled);
+  try {
+    localStorage.setItem(HIGH_PRECISION_STORAGE_KEY, next ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota issues.
+  }
+  return next;
+}
 
 const appEl = document.getElementById('app');
 const splashEl = document.getElementById('splash');
@@ -38,7 +57,8 @@ const state = {
   theme: applyTheme(readTheme()),
   session: readSession(),
   route: parseRoute(),
-  calc: createInitialState(),
+  highPrecision: readLocalHighPrecision(),
+  calc: createInitialState('DEG', readLocalHighPrecision()),
   history: readLocalHistory(),
   syncHistory: readLocalSyncPref(),
   syncPrefBusy: false,
@@ -169,7 +189,10 @@ function showToast(message, { actionLabel = '', onAction = null, duration = 2200
 async function copyReadoutValue() {
   const raw = state.calc.error
     ? state.calc.display
-    : formatDisplayNumber(state.calc.display, { preserveTyping: !state.calc.evaluated && !state.calc.preview });
+    : formatDisplayNumber(state.calc.display, {
+        preserveTyping: !state.calc.evaluated && !state.calc.preview,
+        highPrecision: state.highPrecision,
+      });
 
   if (!raw) return;
   const plain = raw.replaceAll('−', '-');
@@ -459,17 +482,23 @@ function updateReadoutFontSize() {
   }
 
   const readoutText = displayReadoutRef.textContent || '';
-  if (state.calc.evaluated) {
+  const isHpLong = displayReadoutRef.classList.contains('is-hp-long');
+  if (isHpLong) {
+    const hpSize = state.calc.evaluated ? (isShort ? 14 : 18) : (isShort ? 13 : 15);
+    displayReadoutRef.style.fontSize = `${hpSize}px`;
+  } else if (state.calc.evaluated) {
     const rawSize = computeDisplayFontSize(readoutText || '0', width);
     const size = isShort ? Math.min(rawSize, 32) : rawSize;
     displayReadoutRef.style.fontSize = `${size}px`;
   } else if (readoutText) {
-    const maxPreview = isShort ? 22 : width >= 420 ? 32 : 28;
+    const t = Math.max(0, Math.min(1, (width - 400) / 280));
+    const maxPreview = isShort ? 22 : 28 + 4 * t;
     const minPreview = 16;
     const available = Math.max(240, width - 20);
-    const previewSize = Math.round(
-      Math.max(minPreview, Math.min(maxPreview, available / (Math.max(1, readoutText.length) * 0.63)))
-    );
+    const previewSize =
+      Math.round(
+        Math.max(minPreview, Math.min(maxPreview, available / (Math.max(1, readoutText.length) * 0.63))) * 100
+      ) / 100;
     displayReadoutRef.style.fontSize = `${previewSize}px`;
   } else {
     displayReadoutRef.style.fontSize = '';
@@ -488,7 +517,7 @@ function renderExpressionTokensDOM() {
     return;
   }
 
-  const segments = buildExpressionSegments(atoms);
+  const segments = buildExpressionSegments(atoms, { spaced: false });
   const caretPos = Math.max(0, Math.min(atoms.length, state.calc.cursor));
 
   const appendCaret = () => {
@@ -512,7 +541,7 @@ function renderExpressionTokensDOM() {
   }
 
   if (isEval) {
-    displayExprRef.appendChild(el('span', 'expr-eq', ' ='));
+    displayExprRef.appendChild(el('span', 'expr-eq', '='));
   }
 }
 
@@ -590,12 +619,16 @@ function updateCalcDisplayDOM() {
     ? ''
     : state.calc.error
       ? showPreview
-      : formatDisplayNumber(showPreview, { preserveTyping: false });
+      : formatDisplayNumber(showPreview, { preserveTyping: false, highPrecision: state.highPrecision });
 
   displayReadoutRef.textContent = formattedAnswer;
   displayReadoutRef.classList.toggle('is-preview', !state.calc.evaluated);
   displayReadoutRef.classList.toggle('is-evaluated', state.calc.evaluated);
   displayReadoutRef.classList.toggle('is-error', state.calc.error);
+  displayReadoutRef.classList.toggle(
+    'is-hp-long',
+    Boolean(state.highPrecision && !state.calc.error && formattedAnswer.length > 20),
+  );
 
   for (const [op, btn] of keypadButtons.entries()) {
     if (op.startsWith('op:')) {
@@ -684,13 +717,22 @@ function renderCalcView() {
   displayArea.setAttribute('aria-label', 'Calculator display');
   displayAreaRef = displayArea;
 
-  // Subtle top-left clickable DEG / RAD badge
+  // Subtle top-left badges: clickable DEG/RAD + optional HP indicator when High Precision is ON
+  const displayBadges = el('div', 'display-badges');
   const angleBadge = el('button', 'angle-badge mono', state.calc.angleMode || 'DEG');
   angleBadge.type = 'button';
   angleBadge.setAttribute('data-testid', 'angle-badge');
   angleBadge.addEventListener('click', () => dispatchCalc({ type: 'TOGGLE_ANGLE_MODE' }));
   angleBadgeRef = angleBadge;
-  displayArea.appendChild(angleBadge);
+  displayBadges.appendChild(angleBadge);
+
+  if (state.highPrecision) {
+    const hpBadge = el('span', 'hp-badge mono', 'HP');
+    hpBadge.setAttribute('data-testid', 'hp-badge');
+    hpBadge.setAttribute('aria-label', 'High precision mode active');
+    displayBadges.appendChild(hpBadge);
+  }
+  displayArea.appendChild(displayBadges);
 
   const expr = el('div', 'display-expression mono');
   expr.setAttribute('data-testid', 'calc-expression');
@@ -1003,7 +1045,7 @@ function renderAboutView() {
   const idRow = el('div', 'about-identity');
   idRow.appendChild(el('span', 'about-app-title', 'SPACED / CALCULATOR'));
   const badge = el('span', 'status-badge mono', APP_STATUS_BADGE);
-  badge.setAttribute('aria-label', 'Status Prototype');
+  badge.setAttribute('aria-label', 'Status Alpha');
   idRow.appendChild(badge);
   identitySec.appendChild(idRow);
 
@@ -1015,7 +1057,7 @@ function renderAboutView() {
     metaRows.appendChild(row);
   };
 
-  addMeta('STATUS', el('span', 'meta-val mono', 'PROTOTYPE'));
+  addMeta('STATUS', el('span', 'meta-val mono', 'ALPHA'));
   addMeta('VERSION', el('span', 'meta-val mono', APP_VERSION));
   addMeta('LAUNCH DATE', el('span', 'meta-val mono', APP_LAUNCH_DATE));
 
@@ -1093,6 +1135,33 @@ function renderAboutView() {
   syncGroup.appendChild(el('p', 'pref-note', 'Local only when off.'));
   prefSec.appendChild(syncGroup);
 
+  // High Precision computing toggle (default OFF, stored locally)
+  const hpGroup = el('div', 'pref-row-group');
+  const hpRow = el('div', 'theme-toggle-row');
+  hpRow.appendChild(el('span', 'meta-key', 'HIGH PRECISION'));
+
+  const hpMeta = el('div', 'theme-toggle-meta');
+  hpMeta.appendChild(el('span', 'theme-toggle-state mono', state.highPrecision ? 'ON' : 'OFF'));
+
+  const hpSwitch = el('button', 'switch');
+  hpSwitch.type = 'button';
+  hpSwitch.setAttribute('data-testid', 'hp-switch');
+  hpSwitch.setAttribute('role', 'switch');
+  hpSwitch.setAttribute('aria-checked', String(state.highPrecision));
+  hpSwitch.setAttribute('aria-label', 'Toggle high precision computing');
+  hpSwitch.appendChild(el('span', 'switch-thumb'));
+  hpSwitch.addEventListener('click', () => {
+    const next = writeLocalHighPrecision(!state.highPrecision);
+    state.highPrecision = next;
+    state.calc = reduceCalculator(state.calc, { type: 'SET_HIGH_PRECISION', enabled: next });
+    render();
+  });
+  hpMeta.appendChild(hpSwitch);
+  hpRow.appendChild(hpMeta);
+  hpGroup.appendChild(hpRow);
+  hpGroup.appendChild(el('p', 'pref-note', '40-digit exact math when on.'));
+  prefSec.appendChild(hpGroup);
+
   if (!state.isStandalone && (state.deferredInstallPrompt || state.isIOS)) {
     const installWrap = el('div', 'about-actions');
     const installBtn = el('button', 'btn btn-outline', 'INSTALL APP');
@@ -1147,7 +1216,7 @@ function renderAboutView() {
     state.authMessageIsError = false;
     state.authPasswordDraft = '';
     state.authShowPassword = false;
-    state.calc = createInitialState();
+    state.calc = createInitialState('DEG', state.highPrecision);
     window.location.hash = '#/';
     render();
   });
