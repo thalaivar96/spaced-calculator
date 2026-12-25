@@ -51,13 +51,21 @@ function sanitizeItem(item) {
     typeof item.id === 'string' && item.id
       ? item.id
       : `${Date.parse(timestamp)}-${item.expression.length}-${item.result.length}`;
-  return {
+  const angleMode = item.angleMode === 'RAD' ? 'RAD' : item.angleMode === 'DEG' ? 'DEG' : undefined;
+  const rawAtoms =
+    Array.isArray(item.rawAtoms) && item.rawAtoms.every((a) => typeof a === 'string')
+      ? item.rawAtoms.slice(0, 200)
+      : undefined;
+  const entry = {
     id,
     expression: item.expression,
     result: item.result,
     rawResult,
     timestamp,
   };
+  if (angleMode) entry.angleMode = angleMode;
+  if (rawAtoms && rawAtoms.length > 0) entry.rawAtoms = rawAtoms;
+  return entry;
 }
 
 export function normalizeHistoryList(raw) {
@@ -103,19 +111,24 @@ export function writeLocalHistory(items) {
   return normalized;
 }
 
-export function createHistoryEntry({ expression, result, rawResult }) {
+export function createHistoryEntry({ expression, result, rawResult, rawAtoms, angleMode }) {
   const now = new Date();
   const rand =
     typeof globalThis.crypto?.randomUUID === 'function'
       ? globalThis.crypto.randomUUID().slice(0, 8)
       : Math.random().toString(36).slice(2, 10);
-  return {
+  const entry = {
     id: `${now.getTime()}-${rand}`,
     expression: String(expression),
     result: String(result),
     rawResult: String(rawResult),
     timestamp: now.toISOString(),
   };
+  if (angleMode === 'DEG' || angleMode === 'RAD') entry.angleMode = angleMode;
+  if (Array.isArray(rawAtoms) && rawAtoms.length > 0) {
+    entry.rawAtoms = rawAtoms.slice(0, 200);
+  }
+  return entry;
 }
 
 function historyUrl(username) {

@@ -1,11 +1,12 @@
-// Exact decimal arithmetic & real-time expression engine backed by BigInt.
-// Zero eval(), zero raw IEEE-754 float artifacts (0.1 + 0.2 === "0.3").
+// Exact decimal arithmetic (BigInt) + scientific expression engine + atom cursor editing.
+// Zero eval(), zero raw IEEE-754 float artifacts (0.1 + 0.2 === "0.3", sin(30°) === "0.5").
 
 export const OPERATORS = Object.freeze({
   ADD: '+',
   SUB: '−',
   MUL: '×',
   DIV: '÷',
+  POW: '^',
 });
 
 export const ERROR_UNDEFINED = 'Undefined';
@@ -13,21 +14,52 @@ export const MAX_INPUT_DIGITS = 16;
 export const MAX_RESULT_FRACTION = 12;
 const DIV_PRECISION = 14;
 
+export const FUNC_TOKENS = new Set([
+  'sin(',
+  'cos(',
+  'tan(',
+  'sin⁻¹(',
+  'cos⁻¹(',
+  'tan⁻¹(',
+  'ln(',
+  'log(',
+  '√(',
+  'abs(',
+]);
+
+export const CONST_TOKENS = new Set(['π', 'e']);
+
+const BINARY_OPS = new Set([
+  OPERATORS.ADD,
+  OPERATORS.SUB,
+  OPERATORS.MUL,
+  OPERATORS.DIV,
+  OPERATORS.POW,
+]);
+
 export function normalizeOperator(op) {
   if (op === '+' || op === OPERATORS.ADD) return OPERATORS.ADD;
   if (op === '-' || op === OPERATORS.SUB) return OPERATORS.SUB;
   if (op === '*' || op === 'x' || op === 'X' || op === OPERATORS.MUL) return OPERATORS.MUL;
   if (op === '/' || op === OPERATORS.DIV) return OPERATORS.DIV;
+  if (op === '^' || op === OPERATORS.POW) return OPERATORS.POW;
   return null;
 }
 
 export function isOperatorToken(tok) {
-  return (
-    tok === OPERATORS.ADD ||
-    tok === OPERATORS.SUB ||
-    tok === OPERATORS.MUL ||
-    tok === OPERATORS.DIV
-  );
+  return BINARY_OPS.has(tok);
+}
+
+export function isDigitOrDot(tok) {
+  return /^[0-9.]$/.test(tok);
+}
+
+export function isFuncToken(tok) {
+  return FUNC_TOKENS.has(tok);
+}
+
+export function isConstToken(tok) {
+  return CONST_TOKENS.has(tok);
 }
 
 /**
@@ -102,7 +134,41 @@ function formatDecimal({ coeff, scale }, maxFraction = MAX_RESULT_FRACTION) {
 
 export function normalizeNumberString(raw) {
   if (raw === ERROR_UNDEFINED) return ERROR_UNDEFINED;
-  return formatDecimal(parseDecimal(raw), MAX_RESULT_FRACTION);
+  const s = String(raw ?? '').trim();
+  if (!s) return '0';
+  try {
+    return formatDecimal(parseDecimal(s), MAX_RESULT_FRACTION);
+  } catch {
+    const n = Number(s.replaceAll('−', '-'));
+    if (!Number.isFinite(n)) return ERROR_UNDEFINED;
+    return formatFloatResult(n);
+  }
+}
+
+function formatFloatResult(num) {
+  if (!Number.isFinite(num)) return ERROR_UNDEFINED;
+  if (Object.is(num, -0) || Math.abs(num) === 0) return '0';
+
+  // Clean tiny floating-point dust around 0 and integers (e.g. sin(180°), tan(45°)).
+  const roundedInt = Math.round(num);
+  if (Math.abs(num) < 1e-12) return '0';
+  if (Math.abs(num) < 1e12 && Math.abs(num - roundedInt) < 1e-11 * Math.max(1, Math.abs(roundedInt))) {
+    return String(roundedInt);
+  }
+
+  const clean = Number(num.toPrecision(12));
+  if (!Number.isFinite(clean)) return ERROR_UNDEFINED;
+  if (Math.abs(clean) < 1e-12) return '0';
+
+  const asStr = clean.toString();
+  if (asStr.includes('e') || asStr.includes('E')) {
+    try {
+      return formatDecimal(parseDecimal(asStr), MAX_RESULT_FRACTION);
+    } catch {
+      return asStr.toLowerCase();
+    }
+  }
+  return asStr;
 }
 
 export function decimalAdd(aStr, bStr) {
@@ -164,12 +230,98 @@ export function decimalDiv(aStr, bStr) {
   return formatDecimal({ coeff: neg ? -q : q, scale: targetScale }, MAX_RESULT_FRACTION);
 }
 
+function decimalPow(baseStr, expStr) {
+  // Fast exact BigInt path for small non-negative integer exponents.
+  const bNum = Number(baseStr);
+  const eNum = Number(expStr);
+  if (!Number.isFinite(bNum) || !Number.isFinite(eNum)) return ERROR_UNDEFINED;
+  if (eNum === 0) return '1';
+  if (bNum === 0 && eNum < 0) return ERROR_UNDEFINED;
+
+  if (/^-?\d+$/.test(expStr) && eNum > 0 && eNum <= 32) {
+    try {
+      const b = parseDecimal(baseStr);
+      const totalDigits = b.coeff.toString().replace('-', '').length * eNum;
+      if (totalDigits <= 64 && b.scale * eNum <= 64) {
+        return formatDecimal(
+          { coeff: b.coeff ** BigInt(eNum), scale: b.scale * eNum },
+          MAX_RESULT_FRACTION
+        );
+      }
+    } catch {
+      // Fall through to IEEE Math.pow
+    }
+  }
+
+  const res = Math.pow(bNum, eNum);
+  return formatFloatResult(res);
+}
+
+function computeFactorial(valStr) {
+  const n = Number(valStr);
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n) || n > 170) {
+    return ERROR_UNDEFINED;
+  }
+  if (n <= 20) {
+    let acc = 1n;
+    for (let i = 2n; i <= BigInt(n); i += 1n) acc *= i;
+    return acc.toString();
+  }
+  let acc = 1;
+  for (let i = 2; i <= n; i += 1) acc *= i;
+  return formatFloatResult(acc);
+}
+
+function applyUnaryFunc(fnToken, argStr, angleMode = 'DEG') {
+  if (argStr === ERROR_UNDEFINED) return ERROR_UNDEFINED;
+  const x = Number(String(argStr).replaceAll('−', '-'));
+  if (!Number.isFinite(x)) return ERROR_UNDEFINED;
+
+  const isDeg = angleMode !== 'RAD';
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const fromRad = (rad) => (rad * 180) / Math.PI;
+
+  switch (fnToken) {
+    case 'sin(':
+      return formatFloatResult(Math.sin(isDeg ? toRad(x) : x));
+    case 'cos(':
+      return formatFloatResult(Math.cos(isDeg ? toRad(x) : x));
+    case 'tan(': {
+      const rad = isDeg ? toRad(x) : x;
+      if (Math.abs(Math.cos(rad)) < 1e-12) return ERROR_UNDEFINED;
+      return formatFloatResult(Math.tan(rad));
+    }
+    case 'sin⁻¹(':
+      if (x < -1 || x > 1) return ERROR_UNDEFINED;
+      return formatFloatResult(isDeg ? fromRad(Math.asin(x)) : Math.asin(x));
+    case 'cos⁻¹(':
+      if (x < -1 || x > 1) return ERROR_UNDEFINED;
+      return formatFloatResult(isDeg ? fromRad(Math.acos(x)) : Math.acos(x));
+    case 'tan⁻¹(':
+      return formatFloatResult(isDeg ? fromRad(Math.atan(x)) : Math.atan(x));
+    case 'ln(':
+      if (x <= 0) return ERROR_UNDEFINED;
+      return formatFloatResult(Math.log(x));
+    case 'log(':
+      if (x <= 0) return ERROR_UNDEFINED;
+      return formatFloatResult(Math.log10(x));
+    case '√(':
+      if (x < 0) return ERROR_UNDEFINED;
+      return formatFloatResult(Math.sqrt(x));
+    case 'abs(':
+      return argStr.startsWith('-') ? argStr.slice(1) : normalizeNumberString(argStr);
+    default:
+      return ERROR_UNDEFINED;
+  }
+}
+
 export function evaluateBinary(left, operator, right) {
   const op = normalizeOperator(operator);
   if (op === OPERATORS.ADD) return decimalAdd(left, right);
   if (op === OPERATORS.SUB) return decimalSub(left, right);
   if (op === OPERATORS.MUL) return decimalMul(left, right);
   if (op === OPERATORS.DIV) return decimalDiv(left, right);
+  if (op === OPERATORS.POW) return decimalPow(left, right);
   return normalizeNumberString(right);
 }
 
@@ -193,68 +345,449 @@ export function computePercent(current, pendingLeft, pendingOp) {
   return ratio;
 }
 
-/**
- * Evaluate an alternating array of numeric operands & operators using standard
- * arithmetic precedence (× and ÷ before + and −).
- * Returns { ok: true, value } | { ok: false, value: 'Undefined' } | null (if incomplete).
- */
-export function evaluateTokens(tokens) {
-  if (!Array.isArray(tokens) || tokens.length === 0) return null;
+// =====================================================================
+// Tokenizer & Recursive-Descent Parser over Atom Arrays
+// =====================================================================
 
-  // Ignore trailing dangling operator during live preview evaluation.
+function lexAtoms(atoms) {
+  const tokens = [];
+  let i = 0;
+  while (i < atoms.length) {
+    const a = atoms[i];
+    if (isDigitOrDot(a)) {
+      let num = '';
+      while (i < atoms.length && isDigitOrDot(atoms[i])) {
+        num += atoms[i];
+        i += 1;
+      }
+      if (num === '.') num = '0';
+      tokens.push({ type: 'num', value: num });
+      continue;
+    }
+    if (isConstToken(a)) {
+      tokens.push({ type: 'const', value: a });
+      i += 1;
+      continue;
+    }
+    if (isFuncToken(a)) {
+      tokens.push({ type: 'func', value: a });
+      i += 1;
+      continue;
+    }
+    if (a === '(') {
+      tokens.push({ type: 'lparen', value: '(' });
+      i += 1;
+      continue;
+    }
+    if (a === ')') {
+      tokens.push({ type: 'rparen', value: ')' });
+      i += 1;
+      continue;
+    }
+    if (a === '!') {
+      tokens.push({ type: 'fact', value: '!' });
+      i += 1;
+      continue;
+    }
+    if (isOperatorToken(a)) {
+      tokens.push({ type: 'op', value: a });
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return tokens;
+}
+
+function endsValueToken(tok) {
+  if (!tok) return false;
+  return tok.type === 'num' || tok.type === 'const' || tok.type === 'rparen' || tok.type === 'fact';
+}
+
+function startsPrimaryToken(tok) {
+  if (!tok) return false;
+  return tok.type === 'num' || tok.type === 'const' || tok.type === 'func' || tok.type === 'lparen';
+}
+
+function insertImplicitMul(tokens) {
+  const out = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const cur = tokens[i];
+    const prev = out[out.length - 1];
+    if (endsValueToken(prev) && startsPrimaryToken(cur)) {
+      out.push({ type: 'op', value: OPERATORS.MUL, implicit: true });
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+function hasNonLiteralOperation(tokens) {
+  return tokens.some((t) => t.type !== 'num');
+}
+
+function trimTrailingOperators(tokens) {
   const work = [...tokens];
-  while (work.length > 0 && isOperatorToken(work[work.length - 1])) {
+  while (work.length > 0 && work[work.length - 1].type === 'op') {
     work.pop();
   }
-  if (work.length < 3 || work.length % 2 === 0) return null;
+  return work;
+}
 
-  // Pass 1: high precedence (×, ÷).
-  const reduced = [normalizeNumberString(work[0])];
-  for (let i = 1; i < work.length; i += 2) {
-    const op = work[i];
-    const right = normalizeNumberString(work[i + 1]);
-    if (op === OPERATORS.MUL || op === OPERATORS.DIV) {
-      const left = reduced.pop();
-      const res = evaluateBinary(left, op, right);
-      if (res === ERROR_UNDEFINED) return { ok: false, value: ERROR_UNDEFINED };
-      reduced.push(res);
+function parseNumberLiteralToExact(raw) {
+  // Exact decimal strings stay exact; scientific notation or floats also normalize safely.
+  return normalizeNumberString(raw);
+}
+
+/**
+ * Evaluate an atom array using exact BigInt decimal arithmetic for + − × ÷
+ * and bounded Math precision for scientific functions.
+ * Returns { ok: true, value } | { ok: false, value: 'Undefined' } | null (incomplete / single literal).
+ */
+export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true } = {}) {
+  if (!Array.isArray(atoms) || atoms.length === 0) return null;
+
+  const rawTokens = lexAtoms(atoms);
+  if (rawTokens.length === 0) return null;
+
+  const trimmed = trimTrailingOperators(rawTokens);
+  if (trimmed.length === 0) return null;
+
+  // Reject bare unclosed opener like "sin(" or "(" with nothing inside yet.
+  const hasValue = trimmed.some((t) => t.type === 'num' || t.type === 'const');
+  if (!hasValue) return null;
+
+  const tokens = insertImplicitMul(trimmed);
+  if (requireOp && !hasNonLiteralOperation(tokens)) {
+    return null;
+  }
+
+  let pos = 0;
+  let errorHit = false;
+
+  const peek = () => tokens[pos];
+  const consume = () => {
+    const t = tokens[pos];
+    pos += 1;
+    return t;
+  };
+
+  function parseAddSub() {
+    let left = parseMulDiv();
+    while (peek()?.type === 'op' && (peek().value === OPERATORS.ADD || peek().value === OPERATORS.SUB)) {
+      const op = consume().value;
+      const right = parseMulDiv();
+      if (left === ERROR_UNDEFINED || right === ERROR_UNDEFINED) {
+        errorHit = true;
+        return ERROR_UNDEFINED;
+      }
+      left = evaluateBinary(left, op, right);
+      if (left === ERROR_UNDEFINED) errorHit = true;
+    }
+    return left;
+  }
+
+  function parseMulDiv() {
+    let left = parseUnary();
+    while (peek()?.type === 'op' && (peek().value === OPERATORS.MUL || peek().value === OPERATORS.DIV)) {
+      const op = consume().value;
+      const right = parseUnary();
+      if (left === ERROR_UNDEFINED || right === ERROR_UNDEFINED) {
+        errorHit = true;
+        return ERROR_UNDEFINED;
+      }
+      left = evaluateBinary(left, op, right);
+      if (left === ERROR_UNDEFINED) errorHit = true;
+    }
+    return left;
+  }
+
+  function parseUnary() {
+    const t = peek();
+    if (t?.type === 'op' && t.value === OPERATORS.SUB) {
+      consume();
+      const val = parseUnary();
+      if (val === ERROR_UNDEFINED) return ERROR_UNDEFINED;
+      return negateValue(val);
+    }
+    if (t?.type === 'op' && t.value === OPERATORS.ADD) {
+      consume();
+      return parseUnary();
+    }
+    return parsePow();
+  }
+
+  function parsePow() {
+    let base = parsePostfix();
+    if (peek()?.type === 'op' && peek().value === OPERATORS.POW) {
+      consume();
+      // Right-associative power, allowing unary minus in exponent (e.g. 2^−3).
+      const exp = parseUnary();
+      if (base === ERROR_UNDEFINED || exp === ERROR_UNDEFINED) {
+        errorHit = true;
+        return ERROR_UNDEFINED;
+      }
+      base = decimalPow(base, exp);
+      if (base === ERROR_UNDEFINED) errorHit = true;
+    }
+    return base;
+  }
+
+  function parsePostfix() {
+    let val = parsePrimary();
+    while (peek()?.type === 'fact') {
+      consume();
+      if (val === ERROR_UNDEFINED) {
+        errorHit = true;
+        return ERROR_UNDEFINED;
+      }
+      val = computeFactorial(val);
+      if (val === ERROR_UNDEFINED) errorHit = true;
+    }
+    return val;
+  }
+
+  function parsePrimary() {
+    const t = peek();
+    if (!t) return ERROR_UNDEFINED;
+
+    if (t.type === 'num') {
+      consume();
+      return parseNumberLiteralToExact(t.value);
+    }
+
+    if (t.type === 'const') {
+      consume();
+      return t.value === 'π'
+        ? String(Math.PI)
+        : String(Math.E);
+    }
+
+    if (t.type === 'lparen') {
+      consume();
+      if (!peek() || peek().type === 'rparen') {
+        if (peek()?.type === 'rparen') consume();
+        return ERROR_UNDEFINED;
+      }
+      const val = parseAddSub();
+      if (peek()?.type === 'rparen') consume();
+      return val;
+    }
+
+    if (t.type === 'func') {
+      const fnTok = consume().value;
+      if (!peek() || peek().type === 'rparen') {
+        if (peek()?.type === 'rparen') consume();
+        return ERROR_UNDEFINED;
+      }
+      const arg = parseAddSub();
+      if (peek()?.type === 'rparen') consume();
+      if (arg === ERROR_UNDEFINED) return ERROR_UNDEFINED;
+      const res = applyUnaryFunc(fnTok, arg, angleMode);
+      if (res === ERROR_UNDEFINED) errorHit = true;
+      return res;
+    }
+
+    return ERROR_UNDEFINED;
+  }
+
+  const value = parseAddSub();
+  if (pos < tokens.length) {
+    // Unexpected stray tokens (e.g. unmatched ')') -> undefined.
+    return { ok: false, value: ERROR_UNDEFINED };
+  }
+  if (errorHit || value === ERROR_UNDEFINED) {
+    return { ok: false, value: ERROR_UNDEFINED };
+  }
+  return { ok: true, value };
+}
+
+/**
+ * Legacy helper preserved for direct token-array tests.
+ */
+export function evaluateTokens(tokens, angleMode = 'DEG') {
+  if (!Array.isArray(tokens) || tokens.length === 0) return null;
+  const atoms = [];
+  for (const tok of tokens) {
+    if (isOperatorToken(tok)) {
+      atoms.push(tok);
     } else {
-      reduced.push(op, right);
+      const s = String(tok).replaceAll('−', '-');
+      if (s.startsWith('-') && atoms.length > 0) {
+        atoms.push('(', '−', ...s.slice(1).split(''), ')');
+      } else {
+        for (const ch of s) {
+          atoms.push(ch === '-' ? '−' : ch);
+        }
+      }
+    }
+  }
+  return evaluateAtoms(atoms, { angleMode, requireOp: true });
+}
+
+// =====================================================================
+// Atom Formatting & Tap-to-Edit Segments
+// =====================================================================
+
+function isUnaryMinusAt(atoms, index) {
+  if (atoms[index] !== OPERATORS.SUB) return false;
+  if (index === 0) return true;
+  const prev = atoms[index - 1];
+  return prev === '(' || isFuncToken(prev) || isOperatorToken(prev);
+}
+
+/**
+ * Build per-atom display segments with accurate grouping commas for integer runs.
+ * Each segment maps 1-to-1 to an atom index `atomIndex` for exact tap-to-edit cursor placement.
+ */
+export function buildExpressionSegments(atoms) {
+  if (!Array.isArray(atoms) || atoms.length === 0) {
+    return [];
+  }
+
+  // First compute which digit indices get a trailing comma (thousands separator).
+  const commaAfter = new Set();
+  let i = 0;
+  while (i < atoms.length) {
+    if (isDigitOrDot(atoms[i])) {
+      let start = i;
+      let dotPos = -1;
+      while (i < atoms.length && isDigitOrDot(atoms[i])) {
+        if (atoms[i] === '.' && dotPos === -1) dotPos = i;
+        i += 1;
+      }
+      const intEnd = dotPos === -1 ? i : dotPos;
+      const intLen = intEnd - start;
+      // Only group integers if not leading-zero decimal placeholder like 0012.
+      if (intLen >= 4) {
+        for (let k = start; k < intEnd - 1; k += 1) {
+          const remaining = intEnd - 1 - k;
+          if (remaining > 0 && remaining % 3 === 0) {
+            commaAfter.add(k);
+          }
+        }
+      }
+    } else {
+      i += 1;
     }
   }
 
-  // Pass 2: low precedence (+, −).
-  let acc = reduced[0];
-  for (let i = 1; i < reduced.length; i += 2) {
-    acc = evaluateBinary(acc, reduced[i], reduced[i + 1]);
+  const segments = [];
+  for (let idx = 0; idx < atoms.length; idx += 1) {
+    const a = atoms[idx];
+    if (isDigitOrDot(a)) {
+      segments.push({
+        atomIndex: idx,
+        text: commaAfter.has(idx) ? `${a},` : a,
+        kind: 'digit',
+      });
+    } else if (isOperatorToken(a)) {
+      if (a === OPERATORS.POW) {
+        segments.push({ atomIndex: idx, text: '^', kind: 'op' });
+      } else if (isUnaryMinusAt(atoms, idx)) {
+        segments.push({ atomIndex: idx, text: OPERATORS.SUB, kind: 'unary' });
+      } else {
+        segments.push({ atomIndex: idx, text: ` ${a} `, kind: 'op' });
+      }
+    } else if (isFuncToken(a)) {
+      segments.push({ atomIndex: idx, text: a, kind: 'func' });
+    } else if (isConstToken(a)) {
+      segments.push({ atomIndex: idx, text: a, kind: 'const' });
+    } else {
+      segments.push({ atomIndex: idx, text: a, kind: 'sym' });
+    }
   }
-  return { ok: true, value: acc };
+  return segments;
 }
 
-function countDigits(s) {
-  return s.replace(/[^0-9]/g, '').length;
+export function formatExpressionAtoms(atoms) {
+  if (!Array.isArray(atoms) || atoms.length === 0) return '0';
+  return buildExpressionSegments(atoms)
+    .map((s) => s.text)
+    .join('')
+    .trim();
+}
+
+/**
+ * Parse a human-formatted expression string (e.g. from legacy history items)
+ * back into editable atom units.
+ */
+export function parseExpressionStringToAtoms(raw) {
+  const s = String(raw ?? '').replaceAll(',', '').replaceAll('=', '').replaceAll(' ', '').trim();
+  if (!s || s === '0') return [];
+
+  const funcsOrdered = Array.from(FUNC_TOKENS).sort((a, b) => b.length - a.length);
+  const atoms = [];
+  let i = 0;
+  while (i < s.length) {
+    let matchedFunc = null;
+    for (const f of funcsOrdered) {
+      if (s.startsWith(f, i)) {
+        matchedFunc = f;
+        break;
+      }
+    }
+    if (matchedFunc) {
+      atoms.push(matchedFunc);
+      i += matchedFunc.length;
+      continue;
+    }
+
+    const ch = s[i];
+    if (/[0-9.]/.test(ch)) {
+      atoms.push(ch);
+    } else if (ch === '-' || ch === OPERATORS.SUB) {
+      atoms.push(OPERATORS.SUB);
+    } else if (ch === '+' || ch === OPERATORS.ADD) {
+      atoms.push(OPERATORS.ADD);
+    } else if (ch === '*' || ch === 'x' || ch === 'X' || ch === OPERATORS.MUL) {
+      atoms.push(OPERATORS.MUL);
+    } else if (ch === '/' || ch === OPERATORS.DIV) {
+      atoms.push(OPERATORS.DIV);
+    } else if (ch === '^') {
+      atoms.push(OPERATORS.POW);
+    } else if (ch === '(' || ch === ')' || ch === '!' || ch === 'π' || ch === 'e') {
+      atoms.push(ch);
+    }
+    i += 1;
+  }
+  return atoms;
+}
+
+export function valueStringToAtoms(raw) {
+  const norm = normalizeNumberString(raw);
+  if (norm === ERROR_UNDEFINED || norm === '0') return [];
+  const atoms = [];
+  for (const ch of norm) {
+    atoms.push(ch === '-' ? OPERATORS.SUB : ch);
+  }
+  return atoms;
 }
 
 export function formatDisplayNumber(raw, { preserveTyping = false } = {}) {
   if (raw === ERROR_UNDEFINED) return ERROR_UNDEFINED;
-  const str = String(raw ?? '0');
+  const str = String(raw ?? '0').replaceAll('−', '-');
   if (!str) return '0';
 
   if (!preserveTyping) {
-    const parsed = parseDecimal(str);
-    if (parsed.coeff !== 0n) {
-      const absDigits = (parsed.coeff < 0n ? -parsed.coeff : parsed.coeff).toString();
-      const order = absDigits.length - 1 - parsed.scale;
-      if (order >= 12 || order <= -10) {
-        const neg = parsed.coeff < 0n ? '-' : '';
-        const mantissaRaw =
-          absDigits.length > 1 ? `${absDigits[0]}.${absDigits.slice(1, 8)}` : absDigits[0];
-        const mantissa = mantissaRaw.includes('.')
-          ? mantissaRaw.replace(/0+$/, '').replace(/\.$/, '')
-          : mantissaRaw;
-        const sign = order >= 0 ? '+' : '';
-        return `${neg}${mantissa}e${sign}${order}`;
+    try {
+      const parsed = parseDecimal(str);
+      if (parsed.coeff !== 0n) {
+        const absDigits = (parsed.coeff < 0n ? -parsed.coeff : parsed.coeff).toString();
+        const order = absDigits.length - 1 - parsed.scale;
+        if (order >= 12 || order <= -10) {
+          const neg = parsed.coeff < 0n ? '-' : '';
+          const mantissaRaw =
+            absDigits.length > 1 ? `${absDigits[0]}.${absDigits.slice(1, 8)}` : absDigits[0];
+          const mantissa = mantissaRaw.includes('.')
+            ? mantissaRaw.replace(/0+$/, '').replace(/\.$/, '')
+            : mantissaRaw;
+          const sign = order >= 0 ? '+' : '';
+          return `${neg}${mantissa}e${sign}${order}`;
+        }
       }
+    } catch {
+      return str;
     }
   }
 
@@ -278,48 +811,81 @@ export function formatDisplayNumber(raw, { preserveTyping = false } = {}) {
   return `${signOut}${intGrouped}.${fracRaw}`;
 }
 
-export function formatExpressionTokens(tokens, { preserveLast = true } = {}) {
-  if (!Array.isArray(tokens) || tokens.length === 0) return '0';
-  return tokens
-    .map((tok, idx) => {
-      if (isOperatorToken(tok)) return tok;
-      const isLast = idx === tokens.length - 1;
-      const formatted = formatDisplayNumber(tok, { preserveTyping: preserveLast && isLast });
-      // Wrap negative operands after an operator in parentheses for unambiguous reading.
-      if (idx > 0 && tok.startsWith('-') && formatted.startsWith('−')) {
-        return `(${formatted})`;
-      }
-      return formatted;
-    })
-    .join(' ');
+// =====================================================================
+// Cursor-Aware Reducer Helpers
+// =====================================================================
+
+function findNumberSpanEndingAt(atoms, cursor) {
+  let end = cursor;
+  while (end > 0 && isDigitOrDot(atoms[end - 1])) {
+    end -= 1;
+  }
+  return { start: end, end: cursor };
 }
 
-function buildStateFromTokens(tokens, extras = {}) {
-  const safeTokens = tokens.length > 0 ? tokens : ['0'];
-  const evalResult = evaluateTokens(safeTokens);
-  const hasBinary = safeTokens.length >= 3;
-  const expression = formatExpressionTokens(safeTokens, { preserveLast: true });
+function findNumberSpanContaining(atoms, cursor) {
+  let start = cursor;
+  while (start > 0 && isDigitOrDot(atoms[start - 1])) start -= 1;
+  let end = cursor;
+  while (end < atoms.length && isDigitOrDot(atoms[end])) end += 1;
+  return { start, end };
+}
 
-  const last = safeTokens[safeTokens.length - 1];
-  const lastOp = safeTokens.length >= 2 && isOperatorToken(last) ? last : null;
+function countDigitsInSpan(atoms, start, end) {
+  let count = 0;
+  for (let i = start; i < end; i += 1) {
+    if (/^[0-9]$/.test(atoms[i])) count += 1;
+  }
+  return count;
+}
+
+function detectTrailingBinary(atoms) {
+  // Check if atoms end with a simple `<op> <number>` so repeated '=' works naturally.
+  const n = atoms.length;
+  if (n < 2) return null;
+  let i = n - 1;
+  let operand = '';
+  while (i >= 0 && isDigitOrDot(atoms[i])) {
+    operand = atoms[i] + operand;
+    i -= 1;
+  }
+  if (!operand || i < 0 || !isOperatorToken(atoms[i])) return null;
+  const op = atoms[i];
+  if (op === OPERATORS.POW) return null;
+  return { op, operand: normalizeNumberString(operand) };
+}
+
+function buildStateFromAtoms(atoms, cursor, angleMode = 'DEG', extras = {}) {
+  const safeCursor = Math.max(0, Math.min(atoms.length, cursor));
+  const evalResult = evaluateAtoms(atoms, { angleMode, requireOp: true });
+  const expression = formatExpressionAtoms(atoms);
+  const prevAtom = safeCursor > 0 ? atoms[safeCursor - 1] : null;
+  const pendingOperator = prevAtom && isOperatorToken(prevAtom) ? prevAtom : null;
+
+  const fallbackDisplay =
+    atoms.length === 0 ? '0' : atoms.every(isDigitOrDot) ? atoms.join('') : '';
 
   return {
-    tokens: safeTokens,
-    display: hasBinary && evalResult ? evalResult.value : safeTokens[safeTokens.length - 1],
+    atoms,
+    cursor: safeCursor,
+    angleMode,
+    display: evalResult ? evalResult.value : fallbackDisplay || '0',
     preview: evalResult ? evalResult.value : '',
     expression,
     evaluated: false,
     error: Boolean(evalResult && !evalResult.ok),
     lastOperator: extras.lastOperator ?? null,
     lastOperand: extras.lastOperand ?? null,
-    pendingOperator: lastOp,
+    pendingOperator,
     historyEntry: null,
   };
 }
 
-export function createInitialState() {
+export function createInitialState(angleMode = 'DEG') {
   return {
-    tokens: ['0'],
+    atoms: [],
+    cursor: 0,
+    angleMode,
     display: '0',
     preview: '',
     expression: '0',
@@ -333,26 +899,80 @@ export function createInitialState() {
 }
 
 /**
- * Pure real-time expression calculator reducer.
- * - `expression` holds the live single-line expression as typed.
- * - `preview` updates live on every digit/operator/backspace/percent/negate change.
- * - Pressing EQUALS commits `historyEntry`, promotes result to `display`, and marks `evaluated: true`.
+ * Pure real-time scientific expression calculator reducer with tap-to-edit cursor.
  */
 export function reduceCalculator(prevState, action) {
-  const base = { ...prevState, historyEntry: null };
+  const angleMode = prevState.angleMode || 'DEG';
+  const base = { ...prevState, angleMode, historyEntry: null };
 
   if (action.type === 'CLEAR') {
-    return createInitialState();
+    return createInitialState(angleMode);
+  }
+
+  if (action.type === 'TOGGLE_ANGLE_MODE') {
+    const nextMode = angleMode === 'DEG' ? 'RAD' : 'DEG';
+    if (base.evaluated) {
+      // Re-evaluate completed expression in the new angle mode if it exists.
+      if (base.atoms.length > 0) {
+        const re = evaluateAtoms(base.atoms, { angleMode: nextMode, requireOp: true });
+        if (re) {
+          return {
+            ...base,
+            angleMode: nextMode,
+            display: re.value,
+            preview: re.value,
+            error: !re.ok,
+          };
+        }
+      }
+      return { ...base, angleMode: nextMode };
+    }
+    return buildStateFromAtoms(base.atoms, base.cursor, nextMode);
+  }
+
+  if (action.type === 'SET_CURSOR') {
+    const pos = Math.max(0, Math.min(base.atoms.length, Number(action.cursor) || 0));
+    if (base.evaluated) {
+      // Tapping inside a completed expression seamlessly re-enters live edit mode at that position!
+      return buildStateFromAtoms([...base.atoms], pos, angleMode);
+    }
+    return {
+      ...base,
+      cursor: pos,
+      pendingOperator: pos > 0 && isOperatorToken(base.atoms[pos - 1]) ? base.atoms[pos - 1] : null,
+    };
+  }
+
+  if (action.type === 'MOVE_CURSOR') {
+    const delta = action.delta === -1 ? -1 : 1;
+    if (base.evaluated) {
+      const target = delta < 0 ? base.atoms.length : base.atoms.length;
+      return buildStateFromAtoms([...base.atoms], target, angleMode);
+    }
+    const nextPos = Math.max(0, Math.min(base.atoms.length, base.cursor + delta));
+    return {
+      ...base,
+      cursor: nextPos,
+      pendingOperator:
+        nextPos > 0 && isOperatorToken(base.atoms[nextPos - 1]) ? base.atoms[nextPos - 1] : null,
+    };
   }
 
   if (action.type === 'LOAD_VALUE') {
     const val = normalizeNumberString(action.value);
-    if (val === ERROR_UNDEFINED) return createInitialState();
+    if (val === ERROR_UNDEFINED) return createInitialState(angleMode);
+    const exprAtoms = action.atoms
+      ? [...action.atoms]
+      : action.expression
+        ? parseExpressionStringToAtoms(action.expression)
+        : valueStringToAtoms(val);
     return {
-      tokens: [val],
+      atoms: exprAtoms,
+      cursor: exprAtoms.length,
+      angleMode: action.angleMode || angleMode,
       display: val,
-      preview: formatDisplayNumber(val),
-      expression: action.expression || formatDisplayNumber(val),
+      preview: val,
+      expression: `${formatExpressionAtoms(exprAtoms)} =`,
       evaluated: true,
       error: false,
       lastOperator: null,
@@ -362,115 +982,216 @@ export function reduceCalculator(prevState, action) {
     };
   }
 
+  if (action.type === 'LOAD_EXPRESSION') {
+    const nextMode = action.angleMode === 'RAD' ? 'RAD' : action.angleMode === 'DEG' ? 'DEG' : angleMode;
+    const rawAtoms = Array.isArray(action.atoms) && action.atoms.length > 0
+      ? [...action.atoms]
+      : parseExpressionStringToAtoms(action.expression);
+    if (rawAtoms.length === 0) return createInitialState(nextMode);
+    return buildStateFromAtoms(rawAtoms, rawAtoms.length, nextMode);
+  }
+
   if (action.type === 'DIGIT') {
     const digit = String(action.digit);
     if (!/^[0-9]$/.test(digit)) return base;
 
-    if (base.evaluated || (base.error && base.tokens.length <= 1)) {
-      return buildStateFromTokens([digit]);
+    if (base.evaluated) {
+      return buildStateFromAtoms(digit === '0' ? ['0'] : [digit], 1, angleMode);
     }
 
-    const tokens = [...base.tokens];
-    const last = tokens[tokens.length - 1];
-
-    if (isOperatorToken(last)) {
-      tokens.push(digit);
-      return buildStateFromTokens(tokens);
-    }
-
-    if (last === '0') {
-      tokens[tokens.length - 1] = digit;
-    } else if (last === '-0') {
-      tokens[tokens.length - 1] = `-${digit}`;
-    } else if (countDigits(last) < MAX_INPUT_DIGITS) {
-      tokens[tokens.length - 1] = `${last}${digit}`;
-    } else {
+    const atoms = [...base.atoms];
+    const span = findNumberSpanContaining(atoms, base.cursor);
+    if (countDigitsInSpan(atoms, span.start, span.end) >= MAX_INPUT_DIGITS) {
       return base;
     }
-    return buildStateFromTokens(tokens);
+
+    // Replace lone leading '0' (not followed by '.') with the newly typed digit.
+    if (
+      span.end - span.start === 1 &&
+      atoms[span.start] === '0' &&
+      base.cursor === span.end
+    ) {
+      atoms[span.start] = digit;
+      return buildStateFromAtoms(atoms, span.start + 1, angleMode);
+    }
+
+    atoms.splice(base.cursor, 0, digit);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
   }
 
   if (action.type === 'DECIMAL') {
     if (base.evaluated) {
-      return buildStateFromTokens(['0.']);
+      return buildStateFromAtoms(['0', '.'], 2, angleMode);
     }
-    const tokens = [...base.tokens];
-    const last = tokens[tokens.length - 1];
+    const atoms = [...base.atoms];
+    const span = findNumberSpanContaining(atoms, base.cursor);
+    for (let i = span.start; i < span.end; i += 1) {
+      if (atoms[i] === '.') return base;
+    }
+    const prev = base.cursor > 0 ? atoms[base.cursor - 1] : null;
+    if (!prev || !/^[0-9]$/.test(prev)) {
+      atoms.splice(base.cursor, 0, '0', '.');
+      return buildStateFromAtoms(atoms, base.cursor + 2, angleMode);
+    }
+    atoms.splice(base.cursor, 0, '.');
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
+  }
 
-    if (isOperatorToken(last)) {
-      tokens.push('0.');
-      return buildStateFromTokens(tokens);
+  if (action.type === 'INSERT_ATOMS') {
+    const insertList = Array.isArray(action.atoms) ? action.atoms.filter(Boolean) : [];
+    if (insertList.length === 0) return base;
+
+    const first = insertList[0];
+    const shouldChainFromEvaluated =
+      base.evaluated &&
+      !base.error &&
+      (first === OPERATORS.POW || first === '!' || first === ')');
+
+    if (base.evaluated && !shouldChainFromEvaluated) {
+      // Allow wrapping result for x² / 1/x? When inserting '1/x' or 'func', start fresh.
+      if (action.wrapResult && !base.error && base.display !== ERROR_UNDEFINED) {
+        const resAtoms = valueStringToAtoms(base.display);
+        const safeRes = resAtoms.length > 0 ? resAtoms : ['0'];
+        if (action.wrapResult === 'func') {
+          const nextAtoms = [first, ...safeRes, ')'];
+          return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode);
+        }
+      }
+      return buildStateFromAtoms([...insertList], insertList.length, angleMode);
     }
-    if (last.includes('.')) return base;
-    tokens[tokens.length - 1] = `${last}.`;
-    return buildStateFromTokens(tokens);
+
+    const baseAtoms = shouldChainFromEvaluated
+      ? (valueStringToAtoms(base.display).length > 0 ? valueStringToAtoms(base.display) : ['0'])
+      : [...base.atoms];
+    const cursorPos = shouldChainFromEvaluated ? baseAtoms.length : base.cursor;
+
+    // Smart handling for reciprocal `1/x` button.
+    if (action.special === 'RECIPROCAL') {
+      const prev = cursorPos > 0 ? baseAtoms[cursorPos - 1] : null;
+      const hasValueBefore =
+        prev && (isDigitOrDot(prev) || isConstToken(prev) || prev === ')' || prev === '!');
+      const seq = hasValueBefore ? ['^', '(', '−', '1', ')'] : ['1', '÷', '('];
+      baseAtoms.splice(cursorPos, 0, ...seq);
+      return buildStateFromAtoms(baseAtoms, cursorPos + seq.length, angleMode);
+    }
+
+    // Avoid duplicate consecutive '!' or leading '!' with nothing before it.
+    if (first === '!') {
+      const prev = cursorPos > 0 ? baseAtoms[cursorPos - 1] : null;
+      if (!prev || (!isDigitOrDot(prev) && !isConstToken(prev) && prev !== ')')) {
+        return base;
+      }
+    }
+
+    baseAtoms.splice(cursorPos, 0, ...insertList);
+    return buildStateFromAtoms(baseAtoms, cursorPos + insertList.length, angleMode);
+  }
+
+  if (action.type === 'PAREN') {
+    const p = action.paren;
+    if (p !== '(' && p !== ')') return base;
+    if (base.evaluated) {
+      return p === '(' ? buildStateFromAtoms(['('], 1, angleMode) : base;
+    }
+    const atoms = [...base.atoms];
+    atoms.splice(base.cursor, 0, p);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
   }
 
   if (action.type === 'BACKSPACE') {
     if (base.evaluated) {
-      return createInitialState();
+      return createInitialState(angleMode);
     }
-    const tokens = [...base.tokens];
-    const last = tokens[tokens.length - 1];
-
-    if (isOperatorToken(last)) {
-      tokens.pop();
-      return buildStateFromTokens(tokens);
+    if (base.cursor <= 0 || base.atoms.length === 0) {
+      return base;
     }
-
-    if (last.length <= 1 || (last.length === 2 && last.startsWith('-'))) {
-      if (tokens.length === 1) {
-        return createInitialState();
-      }
-      tokens.pop();
-      return buildStateFromTokens(tokens);
+    const atoms = [...base.atoms];
+    atoms.splice(base.cursor - 1, 1);
+    const nextCursor = base.cursor - 1;
+    if (atoms.length === 0) {
+      return createInitialState(angleMode);
     }
-
-    tokens[tokens.length - 1] = last.slice(0, -1);
-    return buildStateFromTokens(tokens);
+    return buildStateFromAtoms(atoms, nextCursor, angleMode);
   }
 
   if (action.type === 'NEGATE') {
     if (base.error && base.evaluated) {
-      return createInitialState();
+      return createInitialState(angleMode);
     }
     if (base.evaluated) {
       const next = negateValue(base.display);
-      return buildStateFromTokens([next]);
+      const nextAtoms = valueStringToAtoms(next);
+      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode);
     }
-    const tokens = [...base.tokens];
-    const last = tokens[tokens.length - 1];
-    if (isOperatorToken(last)) return base;
-    tokens[tokens.length - 1] = negateValue(last);
-    return buildStateFromTokens(tokens);
+    if (base.atoms.length === 0) {
+      return createInitialState(angleMode);
+    }
+
+    const atoms = [...base.atoms];
+    const span = findNumberSpanEndingAt(atoms, base.cursor);
+    if (span.start === span.end) {
+      return base;
+    }
+
+    const beforeIdx = span.start - 1;
+    // Unwrap `(−<num>)` if already negated inside parens.
+    if (
+      beforeIdx >= 1 &&
+      atoms[beforeIdx] === OPERATORS.SUB &&
+      atoms[beforeIdx - 1] === '(' &&
+      atoms[span.end] === ')'
+    ) {
+      atoms.splice(span.end, 1);
+      atoms.splice(beforeIdx - 1, 2);
+      return buildStateFromAtoms(atoms, base.cursor - 2, angleMode);
+    }
+    // Toggle plain leading unary minus.
+    if (beforeIdx >= 0 && isUnaryMinusAt(atoms, beforeIdx)) {
+      atoms.splice(beforeIdx, 1);
+      return buildStateFromAtoms(atoms, base.cursor - 1, angleMode);
+    }
+    // After a binary operator, wrap as `(−<num>)` for clean unambiguous reading.
+    if (beforeIdx >= 0 && isOperatorToken(atoms[beforeIdx])) {
+      atoms.splice(span.end, 0, ')');
+      atoms.splice(span.start, 0, '(', OPERATORS.SUB);
+      return buildStateFromAtoms(atoms, base.cursor + 3, angleMode);
+    }
+    // Otherwise prefix unary minus.
+    atoms.splice(span.start, 0, OPERATORS.SUB);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
   }
 
   if (action.type === 'PERCENT') {
     if (base.error && base.evaluated) {
-      return createInitialState();
+      return createInitialState(angleMode);
     }
     if (base.evaluated) {
       const next = computePercent(base.display, null, null);
-      return buildStateFromTokens([next]);
+      const nextAtoms = valueStringToAtoms(next);
+      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode);
     }
-    const tokens = [...base.tokens];
-    const last = tokens[tokens.length - 1];
-    if (isOperatorToken(last)) return base;
+    const atoms = [...base.atoms];
+    const span = findNumberSpanEndingAt(atoms, base.cursor);
+    if (span.start === span.end) return base;
 
+    const currentStr = atoms.slice(span.start, span.end).join('');
     let pendingLeft = null;
     let pendingOp = null;
-    if (tokens.length >= 3) {
-      pendingOp = tokens[tokens.length - 2];
-      const prefix = evaluateTokens(tokens.slice(0, -2));
-      if (prefix && prefix.ok) {
-        pendingLeft = prefix.value;
-      } else if (tokens.length === 3) {
-        pendingLeft = normalizeNumberString(tokens[0]);
+
+    if (span.start >= 2 && (atoms[span.start - 1] === OPERATORS.ADD || atoms[span.start - 1] === OPERATORS.SUB)) {
+      pendingOp = atoms[span.start - 1];
+      const prefixAtoms = atoms.slice(0, span.start - 1);
+      const prefixEval = evaluateAtoms(prefixAtoms, { angleMode, requireOp: false });
+      if (prefixEval && prefixEval.ok) {
+        pendingLeft = prefixEval.value;
       }
     }
 
-    tokens[tokens.length - 1] = computePercent(last, pendingLeft, pendingOp);
-    return buildStateFromTokens(tokens);
+    const computed = computePercent(currentStr, pendingLeft, pendingOp);
+    const replacement = valueStringToAtoms(computed);
+    const safeRepl = replacement.length > 0 ? replacement : ['0'];
+    atoms.splice(span.start, span.end - span.start, ...safeRepl);
+    return buildStateFromAtoms(atoms, span.start + safeRepl.length, angleMode);
   }
 
   if (action.type === 'OPERATOR') {
@@ -479,38 +1200,57 @@ export function reduceCalculator(prevState, action) {
     if (base.error && base.evaluated) return base;
 
     if (base.evaluated) {
-      return buildStateFromTokens([normalizeNumberString(base.display), nextOp]);
+      const startAtoms = valueStringToAtoms(base.display);
+      const prefix = startAtoms.length > 0 ? startAtoms : ['0'];
+      const nextAtoms = [...prefix, nextOp];
+      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode);
     }
 
-    const tokens = [...base.tokens];
-    const last = tokens[tokens.length - 1];
-
-    // Operator swap when user hits another operator consecutively.
-    if (isOperatorToken(last)) {
-      tokens[tokens.length - 1] = nextOp;
-      return buildStateFromTokens(tokens);
+    const atoms = [...base.atoms];
+    if (atoms.length === 0) {
+      if (nextOp === OPERATORS.SUB) {
+        return buildStateFromAtoms([OPERATORS.SUB], 1, angleMode);
+      }
+      return buildStateFromAtoms(['0', nextOp], 2, angleMode);
     }
 
-    // Normalize trailing dot / zeros on committed operand before adding operator.
-    tokens[tokens.length - 1] = normalizeNumberString(last);
-    tokens.push(nextOp);
-    return buildStateFromTokens(tokens);
+    const prev = base.cursor > 0 ? atoms[base.cursor - 1] : null;
+    // Allow unary minus immediately after '(', function opener, or '^'.
+    if (
+      nextOp === OPERATORS.SUB &&
+      (!prev || prev === '(' || isFuncToken(prev) || prev === OPERATORS.POW)
+    ) {
+      atoms.splice(base.cursor, 0, OPERATORS.SUB);
+      return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
+    }
+
+    // Operator swap when user hits another binary operator consecutively.
+    if (prev && isOperatorToken(prev) && !(prev === OPERATORS.SUB && isUnaryMinusAt(atoms, base.cursor - 1))) {
+      atoms[base.cursor - 1] = nextOp;
+      return buildStateFromAtoms(atoms, base.cursor, angleMode);
+    }
+
+    atoms.splice(base.cursor, 0, nextOp);
+    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode);
   }
 
   if (action.type === 'EQUALS') {
     if (base.error && base.evaluated) return base;
 
-    // Repeated "=" re-applies last operator & operand cleanly.
+    // Repeated "=" re-applies last trailing binary op & operand cleanly.
     if (base.evaluated && base.lastOperator !== null && base.lastOperand !== null) {
       const left = normalizeNumberString(base.display);
-      const exprTokens = [left, base.lastOperator, base.lastOperand];
-      const exprText = formatExpressionTokens(exprTokens, { preserveLast: false });
+      const leftAtoms = valueStringToAtoms(left).length > 0 ? valueStringToAtoms(left) : ['0'];
+      const rightAtoms = valueStringToAtoms(base.lastOperand).length > 0 ? valueStringToAtoms(base.lastOperand) : ['0'];
+      const exprAtoms = [...leftAtoms, base.lastOperator, ...rightAtoms];
+      const exprText = formatExpressionAtoms(exprAtoms);
       const res = evaluateBinary(left, base.lastOperator, base.lastOperand);
 
       if (res === ERROR_UNDEFINED) {
         return {
-          ...createInitialState(),
-          tokens: [ERROR_UNDEFINED],
+          ...createInitialState(angleMode),
+          atoms: exprAtoms,
+          cursor: exprAtoms.length,
           display: ERROR_UNDEFINED,
           preview: ERROR_UNDEFINED,
           expression: `${exprText} =`,
@@ -520,7 +1260,9 @@ export function reduceCalculator(prevState, action) {
       }
 
       return {
-        tokens: [res],
+        atoms: exprAtoms,
+        cursor: exprAtoms.length,
+        angleMode,
         display: res,
         preview: res,
         expression: `${exprText} =`,
@@ -531,33 +1273,32 @@ export function reduceCalculator(prevState, action) {
         pendingOperator: null,
         historyEntry: {
           expression: exprText,
+          rawAtoms: exprAtoms,
+          angleMode,
           result: formatDisplayNumber(res),
           rawResult: res,
         },
       };
     }
 
-    // Strip any trailing dangling operator when evaluating.
-    const cleanTokens = [...base.tokens];
-    while (cleanTokens.length > 0 && isOperatorToken(cleanTokens[cleanTokens.length - 1])) {
-      cleanTokens.pop();
+    // Trim trailing dangling operators before final evaluation.
+    const cleanAtoms = [...base.atoms];
+    while (cleanAtoms.length > 0 && isOperatorToken(cleanAtoms[cleanAtoms.length - 1])) {
+      cleanAtoms.pop();
     }
-    if (cleanTokens.length < 3) return base;
+    if (cleanAtoms.length === 0) return base;
 
-    const normalizedTokens = cleanTokens.map((t) =>
-      isOperatorToken(t) ? t : normalizeNumberString(t)
-    );
-    const exprText = formatExpressionTokens(normalizedTokens, { preserveLast: false });
-    const result = evaluateTokens(normalizedTokens);
-    if (!result) return base;
+    const evalResult = evaluateAtoms(cleanAtoms, { angleMode, requireOp: true });
+    if (!evalResult) return base;
 
-    const lastOp = normalizedTokens[normalizedTokens.length - 2];
-    const lastOperand = normalizedTokens[normalizedTokens.length - 1];
+    const exprText = formatExpressionAtoms(cleanAtoms);
+    const trailing = detectTrailingBinary(cleanAtoms);
 
-    if (!result.ok) {
+    if (!evalResult.ok) {
       return {
-        ...createInitialState(),
-        tokens: [ERROR_UNDEFINED],
+        ...createInitialState(angleMode),
+        atoms: cleanAtoms,
+        cursor: cleanAtoms.length,
         display: ERROR_UNDEFINED,
         preview: ERROR_UNDEFINED,
         expression: `${exprText} =`,
@@ -567,19 +1308,23 @@ export function reduceCalculator(prevState, action) {
     }
 
     return {
-      tokens: [result.value],
-      display: result.value,
-      preview: result.value,
+      atoms: cleanAtoms,
+      cursor: cleanAtoms.length,
+      angleMode,
+      display: evalResult.value,
+      preview: evalResult.value,
       expression: `${exprText} =`,
       evaluated: true,
       error: false,
-      lastOperator: lastOp,
-      lastOperand,
+      lastOperator: trailing?.op ?? null,
+      lastOperand: trailing?.operand ?? null,
       pendingOperator: null,
       historyEntry: {
         expression: exprText,
-        result: formatDisplayNumber(result.value),
-        rawResult: result.value,
+        rawAtoms: cleanAtoms,
+        angleMode,
+        result: formatDisplayNumber(evalResult.value),
+        rawResult: evalResult.value,
       },
     };
   }

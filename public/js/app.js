@@ -14,6 +14,7 @@ import {
 } from './history.js';
 import { iconBack, iconBackspace, iconHistory, iconSettings } from './icons.js';
 import {
+  buildExpressionSegments,
   computeDisplayFontSize,
   computeExpressionFontSize,
   createInitialState,
@@ -49,6 +50,8 @@ const state = {
   authMessageIsError: false,
   authUsernameDraft: '',
   authPasswordDraft: '',
+  sciOpen: false,
+  sciSecond: false,
   deferredInstallPrompt: null,
   isStandalone: detectStandalone(),
   isIOS: detectIOS(),
@@ -61,7 +64,11 @@ let readoutResizeObserver = null;
 let displayReadoutRef = null;
 let displayAreaRef = null;
 let displayExprRef = null;
+let angleBadgeRef = null;
+let sciGridRef = null;
+let calcShellRef = null;
 let keypadButtons = new Map();
+let sciButtons = new Map();
 
 function detectStandalone() {
   return (
@@ -468,10 +475,110 @@ function updateReadoutFontSize() {
   }
 }
 
+function renderExpressionTokensDOM() {
+  if (!displayExprRef) return;
+  clearChildren(displayExprRef);
+
+  const atoms = state.calc.atoms || [];
+  const isEval = state.calc.evaluated;
+
+  if (atoms.length === 0) {
+    displayExprRef.appendChild(el('span', 'expr-placeholder', '0'));
+    return;
+  }
+
+  const segments = buildExpressionSegments(atoms);
+  const caretPos = Math.max(0, Math.min(atoms.length, state.calc.cursor));
+
+  const appendCaret = () => {
+    const caret = el('span', 'expr-caret');
+    caret.setAttribute('aria-hidden', 'true');
+    displayExprRef.appendChild(caret);
+  };
+
+  for (let i = 0; i < segments.length; i += 1) {
+    if (!isEval && i === caretPos) {
+      appendCaret();
+    }
+    const seg = segments[i];
+    const span = el('span', `expr-tok expr-${seg.kind}`, seg.text);
+    span.dataset.pos = String(seg.atomIndex);
+    displayExprRef.appendChild(span);
+  }
+
+  if (!isEval && caretPos === segments.length) {
+    appendCaret();
+  }
+
+  if (isEval) {
+    displayExprRef.appendChild(el('span', 'expr-eq', ' ='));
+  }
+}
+
+function resolveCursorFromClick(e) {
+  if (!displayExprRef) return state.calc.atoms.length;
+  const atoms = state.calc.atoms || [];
+  if (atoms.length === 0) return 0;
+
+  const tokEls = Array.from(displayExprRef.querySelectorAll('.expr-tok'));
+  if (tokEls.length === 0) return 0;
+
+  const clickX = e.clientX;
+  for (let i = 0; i < tokEls.length; i += 1) {
+    const rect = tokEls[i].getBoundingClientRect();
+    const mid = rect.left + rect.width / 2;
+    if (clickX < mid) {
+      return Number(tokEls[i].dataset.pos);
+    }
+  }
+  return atoms.length;
+}
+
+const SCI_SPECS = [
+  { id: '2ND', area: 'second', label: '2ND', aria: 'Second functions', isToggle: true },
+  { id: 'sin', area: 'sin', label: 'sin', label2: 'sin⁻¹', aria: 'Sine', aria2: 'Inverse sine', insert: ['sin('], insert2: ['sin⁻¹('] },
+  { id: 'cos', area: 'cos', label: 'cos', label2: 'cos⁻¹', aria: 'Cosine', aria2: 'Inverse cosine', insert: ['cos('], insert2: ['cos⁻¹('] },
+  { id: 'tan', area: 'tan', label: 'tan', label2: 'tan⁻¹', aria: 'Tangent', aria2: 'Inverse tangent', insert: ['tan('], insert2: ['tan⁻¹('] },
+  { id: 'DEG', area: 'deg', label: 'DEG', aria: 'Toggle degrees or radians', isAngle: true },
+  { id: 'ln', area: 'ln', label: 'ln', label2: 'eˣ', aria: 'Natural log', aria2: 'e to the power', insert: ['ln('], insert2: ['e', '^', '('] },
+  { id: 'log', area: 'log', label: 'log', label2: '10ˣ', aria: 'Base 10 log', aria2: '10 to the power', insert: ['log('], insert2: ['1', '0', '^', '('] },
+  { id: 'sqrt', area: 'sqrt', label: '√', label2: 'x²', aria: 'Square root', aria2: 'Square', insert: ['√('], insert2: ['^', '2'] },
+  { id: 'pow', area: 'pow', label: '^', aria: 'Power', insert: ['^'] },
+  { id: 'fact', area: 'fact', label: '!', aria: 'Factorial', insert: ['!'] },
+  { id: 'lparen', area: 'lparen', label: '(', aria: 'Open parenthesis', paren: '(' },
+  { id: 'rparen', area: 'rparen', label: ')', aria: 'Close parenthesis', paren: ')' },
+  { id: 'pi', area: 'pi', label: 'π', aria: 'Pi', insert: ['π'] },
+  { id: 'e', area: 'e', label: 'e', aria: 'Euler number e', insert: ['e'] },
+  { id: 'inv', area: 'inv', label: '1/x', label2: '|x|', aria: 'Reciprocal', aria2: 'Absolute value', special: 'RECIPROCAL', insert2: ['abs('] },
+];
+
+function updateSciButtonsDOM() {
+  const mode = state.calc.angleMode || 'DEG';
+  if (angleBadgeRef) {
+    angleBadgeRef.textContent = mode;
+    angleBadgeRef.setAttribute('aria-label', `Angle mode ${mode}, tap to switch`);
+  }
+  for (const spec of SCI_SPECS) {
+    const btn = sciButtons.get(spec.id);
+    if (!btn) continue;
+    if (spec.isToggle) {
+      btn.classList.toggle('is-active', state.sciSecond);
+      btn.setAttribute('aria-pressed', String(state.sciSecond));
+    } else if (spec.isAngle) {
+      btn.textContent = mode;
+      btn.setAttribute('aria-label', `Angle mode ${mode}, tap to switch`);
+    } else if (spec.label2) {
+      const useSecond = state.sciSecond;
+      btn.textContent = useSecond ? spec.label2 : spec.label;
+      btn.setAttribute('aria-label', useSecond ? spec.aria2 : spec.aria);
+    }
+  }
+}
+
 function updateCalcDisplayDOM() {
   if (!displayReadoutRef || !displayExprRef) return;
 
-  displayExprRef.textContent = state.calc.expression || '0';
+  renderExpressionTokensDOM();
   displayExprRef.classList.toggle('is-evaluated', state.calc.evaluated);
 
   const showPreview = state.calc.evaluated
@@ -499,10 +606,18 @@ function updateCalcDisplayDOM() {
     }
   }
 
+  updateSciButtonsDOM();
   updateReadoutFontSize();
 
-  // Keep single-line expression scrolled to the latest typed character on the right.
-  displayExprRef.scrollLeft = displayExprRef.scrollWidth;
+  // Keep cursor visible on single-line horizontal scroll.
+  if (state.calc.evaluated || state.calc.cursor >= (state.calc.atoms?.length || 0)) {
+    displayExprRef.scrollLeft = displayExprRef.scrollWidth;
+  } else {
+    const caret = displayExprRef.querySelector('.expr-caret');
+    if (caret && typeof caret.scrollIntoView === 'function') {
+      caret.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
 }
 
 function dispatchCalc(action) {
@@ -531,7 +646,8 @@ function flashKey(keyId) {
 // Calculator View (#/)
 // =====================================================================
 function renderCalcView() {
-  const shell = el('div', 'shell calc-shell');
+  const shell = el('div', `shell calc-shell${state.sciOpen ? ' is-sci-open' : ''}`);
+  calcShellRef = shell;
 
   // Top Header
   const header = el('header', 'top-header');
@@ -567,11 +683,21 @@ function renderCalcView() {
   displayArea.setAttribute('aria-label', 'Calculator display');
   displayAreaRef = displayArea;
 
-  const expr = el('div', 'display-expression mono', '0');
+  // Subtle top-left clickable DEG / RAD badge
+  const angleBadge = el('button', 'angle-badge mono', state.calc.angleMode || 'DEG');
+  angleBadge.type = 'button';
+  angleBadge.setAttribute('data-testid', 'angle-badge');
+  angleBadge.addEventListener('click', () => dispatchCalc({ type: 'TOGGLE_ANGLE_MODE' }));
+  angleBadgeRef = angleBadge;
+  displayArea.appendChild(angleBadge);
+
+  const expr = el('div', 'display-expression mono');
   expr.setAttribute('data-testid', 'calc-expression');
   expr.setAttribute('aria-label', 'Expression');
-  expr.addEventListener('click', () => {
-    if (!state.calc.evaluated && !state.calc.preview) copyReadoutValue();
+  expr.addEventListener('click', (e) => {
+    if (state.calc.atoms.length === 0) return;
+    const pos = resolveCursorFromClick(e);
+    dispatchCalc({ type: 'SET_CURSOR', cursor: pos });
   });
   displayExprRef = expr;
   displayArea.appendChild(expr);
@@ -589,6 +715,72 @@ function renderCalcView() {
   readoutBtn.appendChild(readout);
   displayArea.appendChild(readoutBtn);
   main.appendChild(displayArea);
+
+  // Quiet collapsible toggle bar for scientific panel
+  const sciToggleBtn = el('button', `sci-toggle-btn mono${state.sciOpen ? ' is-open' : ''}`);
+  sciToggleBtn.type = 'button';
+  sciToggleBtn.setAttribute('data-testid', 'sci-toggle');
+  sciToggleBtn.setAttribute('aria-expanded', String(state.sciOpen));
+  sciToggleBtn.setAttribute('aria-label', state.sciOpen ? 'Hide scientific keys' : 'Show scientific keys');
+  const toggleLabel = el('span', '', state.sciOpen ? 'SCI −' : 'SCI +');
+  sciToggleBtn.appendChild(toggleLabel);
+  sciToggleBtn.addEventListener('click', () => {
+    state.sciOpen = !state.sciOpen;
+    if (calcShellRef) calcShellRef.classList.toggle('is-sci-open', state.sciOpen);
+    sciToggleBtn.classList.toggle('is-open', state.sciOpen);
+    sciToggleBtn.setAttribute('aria-expanded', String(state.sciOpen));
+    sciToggleBtn.setAttribute('aria-label', state.sciOpen ? 'Hide scientific keys' : 'Show scientific keys');
+    toggleLabel.textContent = state.sciOpen ? 'SCI −' : 'SCI +';
+    if (sciGridRef) sciGridRef.classList.toggle('is-open', state.sciOpen);
+    requestAnimationFrame(updateReadoutFontSize);
+  });
+  main.appendChild(sciToggleBtn);
+
+  // Pad area: holds scientific grid + 4x5 keypad (reflows side-by-side in landscape / desktop expanded)
+  const padArea = el('div', 'calc-pad-area');
+
+  const sciGrid = el('div', `sci-grid${state.sciOpen ? ' is-open' : ''}`);
+  sciGrid.setAttribute('role', 'group');
+  sciGrid.setAttribute('aria-label', 'Scientific keys');
+  sciGridRef = sciGrid;
+  sciButtons = new Map();
+
+  for (const spec of SCI_SPECS) {
+    const btn = el('button', `key sci-key${spec.isToggle ? ' sci-toggle-key' : ''}`);
+    btn.type = 'button';
+    btn.dataset.sci = spec.area;
+    btn.setAttribute('aria-label', spec.aria);
+    btn.textContent = spec.label;
+    btn.addEventListener('click', () => {
+      if (spec.isToggle) {
+        state.sciSecond = !state.sciSecond;
+        updateSciButtonsDOM();
+        return;
+      }
+      if (spec.isAngle) {
+        dispatchCalc({ type: 'TOGGLE_ANGLE_MODE' });
+        return;
+      }
+      if (spec.paren) {
+        dispatchCalc({ type: 'PAREN', paren: spec.paren });
+        return;
+      }
+      if (state.sciSecond && spec.insert2) {
+        dispatchCalc({ type: 'INSERT_ATOMS', atoms: spec.insert2 });
+        return;
+      }
+      if (spec.special) {
+        dispatchCalc({ type: 'INSERT_ATOMS', atoms: ['1'], special: spec.special });
+        return;
+      }
+      if (spec.insert) {
+        dispatchCalc({ type: 'INSERT_ATOMS', atoms: spec.insert });
+      }
+    });
+    sciGrid.appendChild(btn);
+    sciButtons.set(spec.id, btn);
+  }
+  padArea.appendChild(sciGrid);
 
   // Bottom Thumb-Zone Keypad (4 x 5)
   const keypad = el('div', 'keypad');
@@ -645,7 +837,8 @@ function renderCalcView() {
     keypadButtons.set(spec.id, btn);
   }
 
-  main.appendChild(keypad);
+  padArea.appendChild(keypad);
+  main.appendChild(padArea);
   shell.appendChild(main);
 
   // Sync display & observe container resizes cleanly.
@@ -752,15 +945,16 @@ function renderHistoryView() {
       const li = el('li', 'history-row');
       const btn = el('button', 'history-item-btn');
       btn.type = 'button';
-      btn.setAttribute('aria-label', `Load ${item.result}`);
+      btn.setAttribute('aria-label', `Recall ${item.expression}`);
       btn.appendChild(el('span', 'history-expr mono', item.expression));
       btn.appendChild(el('span', 'history-result mono', item.result));
       btn.appendChild(el('span', 'history-time mono', formatHistoryTimestamp(item.timestamp)));
       btn.addEventListener('click', () => {
         state.calc = reduceCalculator(state.calc, {
-          type: 'LOAD_VALUE',
-          value: item.rawResult,
-          expression: `${item.expression} =`,
+          type: 'LOAD_EXPRESSION',
+          atoms: item.rawAtoms,
+          expression: item.expression,
+          angleMode: item.angleMode,
         });
         navigate('calc');
       });
@@ -967,6 +1161,9 @@ function render() {
   displayReadoutRef = null;
   displayExprRef = null;
   displayAreaRef = null;
+  angleBadgeRef = null;
+  sciGridRef = null;
+  calcShellRef = null;
 
   clearChildren(appEl);
 
@@ -1065,6 +1262,31 @@ function onKeyDown(e) {
     e.preventDefault();
     dispatchCalc({ type: 'EQUALS' });
     flashKey('=');
+    return;
+  }
+  if (k === '(' || k === ')') {
+    e.preventDefault();
+    dispatchCalc({ type: 'PAREN', paren: k });
+    return;
+  }
+  if (k === '^') {
+    e.preventDefault();
+    dispatchCalc({ type: 'INSERT_ATOMS', atoms: ['^'] });
+    return;
+  }
+  if (k === '!') {
+    e.preventDefault();
+    dispatchCalc({ type: 'INSERT_ATOMS', atoms: ['!'] });
+    return;
+  }
+  if (k === 'ArrowLeft') {
+    e.preventDefault();
+    dispatchCalc({ type: 'MOVE_CURSOR', delta: -1 });
+    return;
+  }
+  if (k === 'ArrowRight') {
+    e.preventDefault();
+    dispatchCalc({ type: 'MOVE_CURSOR', delta: 1 });
     return;
   }
   if (k === 'Backspace') {

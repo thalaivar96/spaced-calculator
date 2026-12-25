@@ -580,22 +580,42 @@ body.is-calc-view {
 }
 
 .display-area {
+  position: relative;
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   align-items: flex-end;
-  min-height: 96px;
-  padding: 12px 6px 18px;
-  gap: 8px;
+  min-height: 92px;
+  padding: 24px 6px 12px;
+  gap: 6px;
   overflow: hidden;
+}
+
+.angle-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary);
+  background: transparent;
+  transition: color 90ms ease, background-color 90ms ease;
+}
+
+.angle-badge:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
 }
 
 .display-expression {
   width: 100%;
   min-height: 56px;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: flex-end;
   font-size: 42px;
   font-weight: 400;
@@ -607,6 +627,7 @@ body.is-calc-view {
   overflow-y: hidden;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+  cursor: text;
   transition: color 90ms ease;
 }
 
@@ -619,6 +640,39 @@ body.is-calc-view {
   font-size: 18px;
   letter-spacing: 0;
   color: var(--text-secondary);
+}
+
+.expr-tok {
+  display: inline-block;
+  flex: 0 0 auto;
+  white-space: pre;
+  user-select: none;
+}
+
+.expr-op {
+  color: var(--text-secondary);
+}
+
+.expr-eq {
+  display: inline-block;
+  flex: 0 0 auto;
+  white-space: pre;
+  color: var(--text-tertiary);
+}
+
+.expr-caret {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 2px;
+  height: 1.05em;
+  margin: 0 1px;
+  background-color: var(--text-primary);
+  animation: spacedCaretBlink 1.05s steps(1, end) infinite;
+}
+
+@keyframes spacedCaretBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
 }
 
 .display-readout-btn {
@@ -661,14 +715,109 @@ body.is-calc-view {
   letter-spacing: 0.01em;
 }
 
+/* Quiet toggle strip for collapsible scientific drawer */
+.sci-toggle-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  margin: 0 0 6px 2px;
+  border-radius: 6px;
+  font-size: 11px;
+  letter-spacing: 0.09em;
+  color: var(--text-tertiary);
+  background: transparent;
+  transition: color 90ms ease, background-color 90ms ease;
+}
+
+.sci-toggle-btn:hover,
+.sci-toggle-btn.is-open {
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+}
+
+/* Pad container holds scientific grid + 4x5 keypad */
+.calc-pad-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+/* Scientific grid — hidden in default portrait; 5x3 drawer when open */
+.sci-grid {
+  display: none;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(34px, 5.8dvh));
+  grid-template-areas:
+    "second sin cos tan deg"
+    "ln log sqrt pow fact"
+    "lparen rparen pi e inv";
+  gap: 6px;
+}
+
+.sci-grid.is-open {
+  display: grid;
+}
+
+.sci-key {
+  background-color: var(--bg-key-utility);
+  color: var(--text-secondary);
+  font-family: 'Space Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 400;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  padding: 0 2px;
+}
+
+.sci-key:hover {
+  color: var(--text-primary);
+}
+
+.sci-toggle-key {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.sci-toggle-key.is-active {
+  border-color: var(--border-strong);
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.sci-key[data-sci="second"] { grid-area: second; }
+.sci-key[data-sci="sin"] { grid-area: sin; }
+.sci-key[data-sci="cos"] { grid-area: cos; }
+.sci-key[data-sci="tan"] { grid-area: tan; }
+.sci-key[data-sci="deg"] { grid-area: deg; font-size: 11px; letter-spacing: 0.05em; }
+.sci-key[data-sci="ln"] { grid-area: ln; }
+.sci-key[data-sci="log"] { grid-area: log; }
+.sci-key[data-sci="sqrt"] { grid-area: sqrt; font-size: 15px; }
+.sci-key[data-sci="pow"] { grid-area: pow; font-size: 15px; }
+.sci-key[data-sci="fact"] { grid-area: fact; }
+.sci-key[data-sci="lparen"] { grid-area: lparen; }
+.sci-key[data-sci="rparen"] { grid-area: rparen; }
+.sci-key[data-sci="pi"] { grid-area: pi; font-size: 15px; }
+.sci-key[data-sci="e"] { grid-area: e; }
+.sci-key[data-sci="inv"] { grid-area: inv; font-size: 12px; }
+
 /* Keypad — 4 cols x 5 rows, fits any mobile viewport cleanly */
 .keypad {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  grid-template-rows: repeat(5, minmax(46px, min(10.8dvh, 68px)));
-  gap: clamp(6px, 1.4dvh, 10px);
+  grid-template-rows: repeat(5, minmax(46px, min(10.2dvh, 66px)));
+  gap: clamp(6px, 1.3dvh, 10px);
   flex: 0 0 auto;
-  padding-top: 6px;
+}
+
+.calc-shell.is-sci-open .keypad {
+  grid-template-rows: repeat(5, minmax(42px, min(8.2dvh, 56px)));
+  gap: clamp(5px, 1dvh, 8px);
 }
 
 .key {
@@ -741,11 +890,16 @@ body.is-calc-view {
   background-color: var(--btn-primary-press);
 }
 
-/* Subtle horizontal spacing on desktop without adding card borders or shadows */
+/* Desktop: compact 440px default; expands smoothly to 720px side-by-side when SCI toggled ON */
 @media (min-width: 900px) {
   .calc-shell {
     max-width: 440px;
     justify-content: center;
+    transition: max-width 140ms ease;
+  }
+
+  .calc-shell.is-sci-open {
+    max-width: 720px;
   }
 
   .calc-shell .top-header {
@@ -761,12 +915,37 @@ body.is-calc-view {
   }
 
   .display-area {
-    padding: 20px 4px 24px;
+    padding: 24px 4px 18px;
     gap: 10px;
   }
 
-  .keypad {
-    grid-template-rows: repeat(5, 68px);
+  .calc-shell.is-sci-open .calc-pad-area {
+    display: grid;
+    grid-template-columns: 3fr 4fr;
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .calc-shell.is-sci-open .sci-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(5, 66px);
+    grid-template-areas:
+      "second lparen rparen"
+      "sin cos tan"
+      "ln log sqrt"
+      "pow fact inv"
+      "pi e deg";
+    gap: 12px;
+  }
+
+  .calc-shell.is-sci-open .sci-key {
+    font-size: 14px;
+    border-radius: 12px;
+  }
+
+  .keypad,
+  .calc-shell.is-sci-open .keypad {
+    grid-template-rows: repeat(5, 66px);
     gap: 12px;
   }
 }
@@ -782,15 +961,36 @@ body.is-calc-view {
     font-size: 20px;
   }
 
-  .display-area {
-    padding-bottom: 14px;
+  .sci-key {
+    font-size: 12px;
+    border-radius: 8px;
+  }
+
+  .calc-shell.is-sci-open .display-area {
+    min-height: 82px;
+    padding-top: 22px;
+    padding-bottom: 6px;
+  }
+
+  .calc-shell.is-sci-open .sci-grid {
+    grid-template-rows: repeat(3, 36px);
+    gap: 5px;
+  }
+
+  .calc-shell.is-sci-open .keypad {
+    grid-template-rows: repeat(5, minmax(40px, 7.8dvh));
+    gap: 5px;
   }
 }
 
-/* Short mobile screens & landscape */
+/* Short mobile screens & landscape — auto-split 3x5 scientific left + 4x5 keypad right */
 @media (max-height: 520px) {
+  .calc-shell {
+    max-width: 860px;
+  }
+
   .calc-shell .top-header {
-    height: 44px;
+    height: 42px;
   }
 
   .calc-main {
@@ -799,8 +999,13 @@ body.is-calc-view {
 
   .display-area {
     min-height: 68px;
-    padding: 4px 6px 8px;
+    padding: 6px 6px 8px;
     gap: 2px;
+  }
+
+  .angle-badge {
+    top: 2px;
+    left: 2px;
   }
 
   .display-expression {
@@ -812,8 +1017,39 @@ body.is-calc-view {
     padding: 2px 2px;
   }
 
-  .keypad {
-    grid-template-rows: repeat(5, minmax(36px, 10dvh));
+  .sci-toggle-btn {
+    display: none;
+  }
+
+  .calc-pad-area {
+    display: grid;
+    grid-template-columns: 3fr 4fr;
+    gap: 8px;
+    align-items: stretch;
+  }
+
+  .sci-grid,
+  .sci-grid.is-open {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(5, minmax(34px, 10dvh));
+    grid-template-areas:
+      "second lparen rparen"
+      "sin cos tan"
+      "ln log sqrt"
+      "pow fact inv"
+      "pi e deg";
+    gap: 6px;
+  }
+
+  .sci-key {
+    font-size: 13px;
+    border-radius: 8px;
+  }
+
+  .keypad,
+  .calc-shell.is-sci-open .keypad {
+    grid-template-rows: repeat(5, minmax(34px, 10dvh));
     gap: 6px;
   }
 

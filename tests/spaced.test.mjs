@@ -234,3 +234,163 @@ test('history sync preference defaults to OFF and parses explicit booleans', () 
   assert.equal(parseSyncPref({ historySync: false }), false);
   assert.equal(parseSyncPref({ historySync: true }), true);
 });
+
+test('parentheses, implicit multiplication, and scientific functions evaluate live', () => {
+  // (2 + 3) × 4 = 20
+  const paren = applyActions([
+    { type: 'PAREN', paren: '(' },
+    { type: 'DIGIT', digit: '2' },
+    { type: 'OPERATOR', operator: '+' },
+    { type: 'DIGIT', digit: '3' },
+    { type: 'PAREN', paren: ')' },
+    { type: 'OPERATOR', operator: '×' },
+    { type: 'DIGIT', digit: '4' },
+  ]);
+  assert.equal(paren.expression, '(2 + 3) × 4');
+  assert.equal(paren.preview, '20');
+
+  // Implicit multiplication: 2(3 + 4) = 14
+  const impl = applyActions([
+    { type: 'DIGIT', digit: '2' },
+    { type: 'PAREN', paren: '(' },
+    { type: 'DIGIT', digit: '3' },
+    { type: 'OPERATOR', operator: '+' },
+    { type: 'DIGIT', digit: '4' },
+    { type: 'PAREN', paren: ')' },
+  ]);
+  assert.equal(impl.preview, '14');
+
+  // Trig in DEG (default) with live auto-closing paren: sin(30 -> 0.5
+  const sinDeg = applyActions([
+    { type: 'INSERT_ATOMS', atoms: ['sin('] },
+    { type: 'DIGIT', digit: '3' },
+    { type: 'DIGIT', digit: '0' },
+  ]);
+  assert.equal(sinDeg.expression, 'sin(30');
+  assert.equal(sinDeg.preview, '0.5');
+
+  // Switch to RAD and back to DEG
+  const sinRad = reduceCalculator(sinDeg, { type: 'TOGGLE_ANGLE_MODE' });
+  assert.equal(sinRad.angleMode, 'RAD');
+  assert.notEqual(sinRad.preview, '0.5');
+  assert.equal(reduceCalculator(sinRad, { type: 'TOGGLE_ANGLE_MODE' }).preview, '0.5');
+
+  // tan(90°), √(-1), inverse trig, logs, powers (right-assoc), factorial
+  const tan90 = applyActions([
+    { type: 'INSERT_ATOMS', atoms: ['tan('] },
+    { type: 'DIGIT', digit: '9' },
+    { type: 'DIGIT', digit: '0' },
+    { type: 'PAREN', paren: ')' },
+  ]);
+  assert.equal(tan90.preview, ERROR_UNDEFINED);
+  assert.equal(tan90.error, true);
+
+  const asinHalf = applyActions([
+    { type: 'INSERT_ATOMS', atoms: ['sin⁻¹('] },
+    { type: 'DIGIT', digit: '0' },
+    { type: 'DECIMAL' },
+    { type: 'DIGIT', digit: '5' },
+    { type: 'PAREN', paren: ')' },
+  ]);
+  assert.equal(asinHalf.preview, '30');
+
+  const lnE = applyActions([
+    { type: 'INSERT_ATOMS', atoms: ['ln('] },
+    { type: 'INSERT_ATOMS', atoms: ['e'] },
+    { type: 'PAREN', paren: ')' },
+  ]);
+  assert.equal(lnE.preview, '1');
+
+  const log1000 = applyActions([
+    { type: 'INSERT_ATOMS', atoms: ['log('] },
+    { type: 'DIGIT', digit: '1' },
+    { type: 'DIGIT', digit: '0' },
+    { type: 'DIGIT', digit: '0' },
+    { type: 'DIGIT', digit: '0' },
+    { type: 'PAREN', paren: ')' },
+  ]);
+  assert.equal(log1000.preview, '3');
+
+  const sqrtNeg = applyActions([
+    { type: 'INSERT_ATOMS', atoms: ['√('] },
+    { type: 'OPERATOR', operator: '−' },
+    { type: 'DIGIT', digit: '4' },
+    { type: 'PAREN', paren: ')' },
+  ]);
+  assert.equal(sqrtNeg.preview, ERROR_UNDEFINED);
+
+  // Right-associative power: 2^3^2 = 2^9 = 512
+  const pow = applyActions([
+    { type: 'DIGIT', digit: '2' },
+    { type: 'INSERT_ATOMS', atoms: ['^'] },
+    { type: 'DIGIT', digit: '3' },
+    { type: 'INSERT_ATOMS', atoms: ['^'] },
+    { type: 'DIGIT', digit: '2' },
+  ]);
+  assert.equal(pow.preview, '512');
+
+  // Factorial: 5! = 120, 0! = 1
+  const fact5 = applyActions([
+    { type: 'DIGIT', digit: '5' },
+    { type: 'INSERT_ATOMS', atoms: ['!'] },
+  ]);
+  assert.equal(fact5.preview, '120');
+  const fact0 = applyActions([
+    { type: 'DIGIT', digit: '0' },
+    { type: 'INSERT_ATOMS', atoms: ['!'] },
+  ]);
+  assert.equal(fact0.preview, '1');
+});
+
+test('tap-to-edit cursor edits middle digits, removes function atoms cleanly, and recalls full expressions', () => {
+  // Type 12 + 30, move cursor to index 1 (between 1 and 2), insert 0 -> 102 + 30 = 132
+  let s = applyActions([
+    { type: 'DIGIT', digit: '1' },
+    { type: 'DIGIT', digit: '2' },
+    { type: 'OPERATOR', operator: '+' },
+    { type: 'DIGIT', digit: '3' },
+    { type: 'DIGIT', digit: '0' },
+  ]);
+  assert.equal(s.preview, '42');
+  s = reduceCalculator(s, { type: 'SET_CURSOR', cursor: 1 });
+  s = reduceCalculator(s, { type: 'DIGIT', digit: '0' });
+  assert.equal(s.expression, '102 + 30');
+  assert.equal(s.preview, '132');
+
+  // Atomic backspace removes 'sin(' in a single press
+  let fn = applyActions([
+    { type: 'INSERT_ATOMS', atoms: ['sin('] },
+    { type: 'DIGIT', digit: '3' },
+    { type: 'DIGIT', digit: '0' },
+    { type: 'SET_CURSOR', cursor: 1 },
+    { type: 'BACKSPACE' },
+  ]);
+  assert.equal(fn.expression, '30');
+
+  // Tapping inside an evaluated expression re-enters edit mode live
+  const done = reduceCalculator(s, { type: 'EQUALS' });
+  assert.equal(done.evaluated, true);
+  assert.ok(Array.isArray(done.historyEntry?.rawAtoms));
+  const reopened = reduceCalculator(done, { type: 'SET_CURSOR', cursor: done.atoms.length });
+  assert.equal(reopened.evaluated, false);
+  assert.equal(reopened.preview, '132');
+
+  // Recall from legacy formatted string (no rawAtoms)
+  const recalledLegacy = reduceCalculator(createInitialState(), {
+    type: 'LOAD_EXPRESSION',
+    expression: '1,250 + 340 × 2',
+  });
+  assert.equal(recalledLegacy.evaluated, false);
+  assert.equal(recalledLegacy.expression, '1,250 + 340 × 2');
+  assert.equal(recalledLegacy.preview, '1930');
+
+  // Recall with rawAtoms + angleMode
+  const recalledSci = reduceCalculator(createInitialState('RAD'), {
+    type: 'LOAD_EXPRESSION',
+    atoms: ['sin(', '3', '0', ')'],
+    angleMode: 'DEG',
+  });
+  assert.equal(recalledSci.angleMode, 'DEG');
+  assert.equal(recalledSci.preview, '0.5');
+});
+

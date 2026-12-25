@@ -1,4 +1,4 @@
-const CACHE_NAME = 'spaced-calculator-v0.1.0';
+const CACHE_NAME = 'spaced-calculator-v0.2.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -15,7 +15,8 @@ const APP_SHELL = [
   './js/crypto.js',
   './js/theme.js',
   './js/auth.js',
-  './js/history.js'
+  './js/history.js',
+  './js/icons.js'
 ];
 
 self.addEventListener('install', (event) => {
