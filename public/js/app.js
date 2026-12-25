@@ -26,7 +26,7 @@ import { THEME_DARK, applyTheme, readTheme, toggleTheme } from './theme.js';
 const APP_VERSION = 'v1.0.0';
 const APP_STATUS_BADGE = '[ He ]';
 const APP_LAUNCH_DATE = '25/12/2026';
-const SOURCE_URL = 'https://github.com/spaced-apps/calculator';
+const SOURCE_URL = 'https://github.com/thalaivar96/spaced-calculator';
 const SPLASH_DURATION_MS = 500;
 const HIGH_PRECISION_STORAGE_KEY = 'spaced:calculator:highPrecision';
 
