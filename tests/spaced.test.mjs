@@ -29,7 +29,27 @@ import {
   generateSaltHex,
   timingSafeEqualHex,
 } from '../public/js/crypto.js';
-import { MAX_HISTORY_ITEMS, mergeHistoryLists, normalizeHistoryList, parseSyncPref } from '../public/js/history.js';
+import {
+  MAX_HISTORY_ITEMS,
+  decodeHistoryDocument,
+  encodeHistoryDocument,
+  fetchSyncPrefFromRtdb,
+  hydrateHistoryEntry,
+  mergeHistoryLists,
+  normalizeHistoryList,
+  parseSyncPref,
+  pushHistoryToFirestore,
+  pushSyncPrefToRtdb,
+  syncHistoryFromFirestore,
+} from '../public/js/history.js';
+import {
+  FIRESTORE_BASE_URL,
+  RTDB_BASE_URL,
+  decodeAccountDocument,
+  encodeAccountFields,
+  signInWithFirestore,
+  signUpWithFirestore,
+} from '../public/js/auth.js';
 
 function applyActions(actions) {
   return actions.reduce((s, a) => reduceCalculator(s, a), createInitialState());
@@ -219,18 +239,28 @@ test('PBKDF2-HMAC-SHA256 matches spec parameters and constant-time check', async
   assert.equal(timingSafeEqualHex(hashA, 'abcd'), false);
 });
 
-test('history normalization deduplicates, sorts newest-first, and caps at 50', () => {
+test('history normalization drops entries without rawAtoms, deduplicates, sorts newest-first, and caps at 50', () => {
   const many = Array.from({ length: 65 }, (_, i) => ({
     id: `id-${i}`,
-    expression: `${i} + 1`,
-    result: `${i + 1}`,
-    rawResult: `${i + 1}`,
+    rawAtoms: [...String(i), '+', '1'],
+    angleMode: 'DEG',
     timestamp: new Date(2026, 11, 25, 10, i, 0).toISOString(),
   }));
 
-  const normalized = normalizeHistoryList(many);
+  const normalized = normalizeHistoryList([
+    {
+      id: 'legacy-no-atoms',
+      expression: '9 + 9',
+      result: '18',
+      rawResult: '18',
+      timestamp: new Date(2026, 11, 25, 12, 0, 0).toISOString(),
+    },
+    ...many,
+  ]);
   assert.equal(normalized.length, MAX_HISTORY_ITEMS);
   assert.equal(normalized[0].id, 'id-64');
+  assert.equal(normalized[0].expression, '64 + 1');
+  assert.equal(normalized[0].result, '65');
 
   const merged = mergeHistoryLists(normalized.slice(0, 2), [normalized[0], normalized[2]]);
   assert.equal(merged.length, 3);
@@ -488,4 +518,260 @@ test('high-precision mode defaults OFF and delivers exact 40-digit / BigInt math
   assert.equal(longState.atoms.length, HP_MAX_INPUT_DIGITS);
 });
 
+test('Firestore REST account encoding and decoding enforce typed fields', () => {
+  const salt = '0123456789abcdef0123456789abcdef';
+  const hash = 'a'.repeat(64);
+  const createdAt = '2026-12-26T10:00:00.000Z';
+
+  const encoded = encodeAccountFields({
+    username: 'alice_1',
+    salt,
+    hash,
+    iterations: PBKDF2_ITERATIONS,
+    createdAt,
+  });
+
+  assert.equal(encoded.fields.username.stringValue, 'alice_1');
+  assert.equal(encoded.fields.salt.stringValue, salt);
+  assert.equal(encoded.fields.hash.stringValue, hash);
+  assert.equal(encoded.fields.iterations.integerValue, String(PBKDF2_ITERATIONS));
+  assert.equal(encoded.fields.createdAt.stringValue, createdAt);
+
+  const decoded = decodeAccountDocument(encoded);
+  assert.deepEqual(decoded, {
+    username: 'alice_1',
+    salt,
+    hash,
+    iterations: PBKDF2_ITERATIONS,
+    createdAt,
+  });
+
+  // Malformed documents return null
+  assert.equal(decodeAccountDocument(null), null);
+  assert.equal(decodeAccountDocument({}), null);
+  assert.equal(
+    decodeAccountDocument({ fields: { ...encoded.fields, iterations: { integerValue: 'abc' } } }),
+    null,
+  );
+  assert.equal(
+    decodeAccountDocument({ fields: { ...encoded.fields, hash: { doubleValue: 1.5 } } }),
+    null,
+  );
+});
+
+test('Firestore REST sign-up and sign-in verify PBKDF2 credentials and map errors', async () => {
+  assert.ok(FIRESTORE_BASE_URL.includes('/projects/spaced-2027/databases/(default)/documents'));
+  assert.ok(RTDB_BASE_URL.includes('spaced-2027-default-rtdb'));
+
+  const docs = new Map();
+  let lastPostUrl = '';
+  let lastPostBody = null;
+  let forcePostStatus = null;
+
+  const mockFetch = async (url, options = {}) => {
+    const method = options.method || 'GET';
+    if (method === 'GET') {
+      const m = url.match(/\/accounts\/([^?]+)$/);
+      const id = m ? decodeURIComponent(m[1]) : '';
+      if (docs.has(id)) {
+        return { ok: true, status: 200, json: async () => docs.get(id) };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: { status: 'NOT_FOUND' } }) };
+    }
+    if (method === 'POST') {
+      lastPostUrl = url;
+      lastPostBody = JSON.parse(options.body);
+      if (forcePostStatus) {
+        return { ok: false, status: forcePostStatus, json: async () => ({}) };
+      }
+      const id = decodeURIComponent(new URL(url).searchParams.get('documentId') || '');
+      if (docs.has(id)) {
+        return { ok: false, status: 409, json: async () => ({ error: { status: 'ALREADY_EXISTS' } }) };
+      }
+      docs.set(id, lastPostBody);
+      return { ok: true, status: 200, json: async () => lastPostBody };
+    }
+    return { ok: false, status: 500, json: async () => ({}) };
+  };
+
+  // Validation guards skip network calls
+  let called = false;
+  const badUser = await signUpWithFirestore('ab', 'secret123', {
+    fetchImpl: async () => {
+      called = true;
+      throw new Error('should not call');
+    },
+  });
+  assert.deepEqual(badUser, { ok: false, error: 'Invalid username' });
+  assert.equal(called, false);
+
+  const badPass = await signInWithFirestore('alice_1', '123', {
+    fetchImpl: async () => {
+      called = true;
+      throw new Error('should not call');
+    },
+  });
+  assert.deepEqual(badPass, { ok: false, error: 'Password min 6 chars' });
+  assert.equal(called, false);
+
+  // Successful sign-up uses POST ?documentId= and stores string-encoded integerValue
+  const up = await signUpWithFirestore('  Alice_1 ', 'correct-horse', { fetchImpl: mockFetch });
+  assert.equal(up.ok, true);
+  assert.equal(up.session.username, 'alice_1');
+  assert.equal('password' in up.session, false);
+  assert.equal('hash' in up.session, false);
+  assert.ok(lastPostUrl.endsWith('/accounts?documentId=alice_1'));
+  assert.equal(lastPostBody.fields.iterations.integerValue, String(PBKDF2_ITERATIONS));
+  assert.equal(lastPostBody.fields.username.stringValue, 'alice_1');
+
+  // Duplicate sign-up returns Username taken
+  const dup = await signUpWithFirestore('alice_1', 'another-pass', { fetchImpl: mockFetch });
+  assert.deepEqual(dup, { ok: false, error: 'Username taken' });
+
+  // Concurrent race condition (GET 404 then POST 409) returns Username taken
+  forcePostStatus = 409;
+  const race = await signUpWithFirestore('bob_2', 'secret123', { fetchImpl: mockFetch });
+  assert.deepEqual(race, { ok: false, error: 'Username taken' });
+  forcePostStatus = null;
+
+  // Sign-in with valid password succeeds
+  const inOk = await signInWithFirestore('alice_1', 'correct-horse', { fetchImpl: mockFetch });
+  assert.equal(inOk.ok, true);
+  assert.equal(inOk.session.username, 'alice_1');
+
+  // Sign-in with wrong password or missing account returns Invalid credentials
+  const inWrong = await signInWithFirestore('alice_1', 'wrong-pass', { fetchImpl: mockFetch });
+  assert.deepEqual(inWrong, { ok: false, error: 'Invalid credentials' });
+  const inMissing = await signInWithFirestore('ghost_user', 'secret123', { fetchImpl: mockFetch });
+  assert.deepEqual(inMissing, { ok: false, error: 'Invalid credentials' });
+
+  // Tampered username inside document fails verification
+  docs.set('eve_3', {
+    fields: {
+      ...lastPostBody.fields,
+      username: { stringValue: 'alice_1' },
+    },
+  });
+  const inTampered = await signInWithFirestore('eve_3', 'correct-horse', { fetchImpl: mockFetch });
+  assert.deepEqual(inTampered, { ok: false, error: 'Invalid credentials' });
+
+  // 403/500/network failure maps to No connection
+  const err403 = await signInWithFirestore('alice_1', 'correct-horse', {
+    fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({}) }),
+  });
+  assert.deepEqual(err403, { ok: false, error: 'No connection' });
+  const errNet = await signInWithFirestore('alice_1', 'correct-horse', {
+    fetchImpl: async () => {
+      throw new TypeError('Failed to fetch');
+    },
+  });
+  assert.deepEqual(errNet, { ok: false, error: 'No connection' });
+});
+
+test('Firestore REST history stores only minimal fields, recalculates locally in 12-digit precision, and keeps prefs on RTDB', async () => {
+  const sampleItems = [
+    {
+      id: 'h-1',
+      rawAtoms: ['sin(', '3', '0', ')'],
+      angleMode: 'DEG',
+      timestamp: '2026-12-26T10:30:00.000Z',
+    },
+    {
+      id: 'h-2',
+      rawAtoms: ['1', '÷', '3'],
+      angleMode: 'DEG',
+      timestamp: '2026-12-26T10:25:00.000Z',
+    },
+  ];
+
+  // Hydrating always recalculates in standard 12-digit precision
+  const hydratedDiv = hydrateHistoryEntry(sampleItems[1]);
+  assert.equal(hydratedDiv.rawResult, '0.333333333333');
+  assert.equal(hydratedDiv.result, '0.333333333333');
+  assert.equal(hydratedDiv.expression, '1 ÷ 3');
+  assert.equal(hydrateHistoryEntry({ id: 'old', expression: '2+2', result: '4' }), null);
+
+  // Encoded Firestore document omits redundant username, expression, result, rawResult
+  const encoded = encodeHistoryDocument(sampleItems, '2026-12-26T10:30:00.000Z');
+  assert.deepEqual(Object.keys(encoded.fields).sort(), ['items', 'updatedAt']);
+  assert.equal(encoded.fields.items.arrayValue.values.length, 2);
+  const firstFields = encoded.fields.items.arrayValue.values[0].mapValue.fields;
+  assert.deepEqual(Object.keys(firstFields).sort(), ['angleMode', 'id', 'rawAtoms', 'timestamp']);
+  assert.equal(firstFields.angleMode.stringValue, 'DEG');
+  assert.deepEqual(
+    firstFields.rawAtoms.arrayValue.values.map((v) => v.stringValue),
+    ['sin(', '3', '0', ')'],
+  );
+
+  // Round-trip decode hydrates expression & result locally; empty arrayValue ({}) yields []
+  const decoded = decodeHistoryDocument(encoded);
+  assert.equal(decoded.length, 2);
+  assert.equal(decoded[0].expression, 'sin(30)');
+  assert.equal(decoded[0].result, '0.5');
+  assert.equal(decoded[1].result, '0.333333333333');
+  assert.deepEqual(
+    decodeHistoryDocument({
+      fields: {
+        items: { arrayValue: {} },
+        updatedAt: { stringValue: '2026-12-26T10:30:00.000Z' },
+      },
+    }),
+    [],
+  );
+
+  // Mock Firestore history endpoint + verify PATCH URL & merge-on-404
+  const store = new Map();
+  let lastPatchUrl = '';
+  const mockFsFetch = async (url, options = {}) => {
+    const method = options.method || 'GET';
+    if (method === 'GET') {
+      if (store.has(url)) return { ok: true, status: 200, json: async () => store.get(url) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    }
+    if (method === 'PATCH') {
+      lastPatchUrl = url;
+      const body = JSON.parse(options.body);
+      store.set(url, body);
+      return { ok: true, status: 200, json: async () => body };
+    }
+    return { ok: false, status: 500, json: async () => ({}) };
+  };
+
+  // Sync when remote doc is 404 uploads minimal local items to Firestore
+  const synced1 = await syncHistoryFromFirestore('alice_1', [sampleItems[1]], {
+    fetchImpl: mockFsFetch,
+  });
+  assert.equal(synced1.ok, true);
+  assert.equal(synced1.items.length, 1);
+  assert.equal(synced1.items[0].result, '0.333333333333');
+  assert.ok(lastPatchUrl.endsWith('/accounts/alice_1/calculator/history'));
+  assert.equal('username' in store.get(lastPatchUrl).fields, false);
+
+  // Push full history replaces remote items cleanly
+  const pushed = await pushHistoryToFirestore('alice_1', sampleItems, { fetchImpl: mockFsFetch });
+  assert.equal(pushed.ok, true);
+  assert.equal(pushed.items.length, 2);
+
+  // Subsequent sync merges remote + local without duplicates
+  const synced2 = await syncHistoryFromFirestore('alice_1', [sampleItems[1]], {
+    fetchImpl: mockFsFetch,
+  });
+  assert.equal(synced2.ok, true);
+  assert.equal(synced2.items.length, 2);
+  assert.equal(synced2.items[0].id, 'h-1');
+  assert.equal(synced2.items[0].result, '0.5');
+
+  // Verify preferences remain strictly on RTDB
+  const prefUrls = [];
+  const mockRtdbFetch = async (url) => {
+    prefUrls.push(url);
+    return { ok: true, status: 200, json: async () => ({ historySync: true }) };
+  };
+  const prefGet = await fetchSyncPrefFromRtdb('alice_1', { fetchImpl: mockRtdbFetch });
+  const prefPut = await pushSyncPrefToRtdb('alice_1', true, { fetchImpl: mockRtdbFetch });
+  assert.equal(prefGet.ok, true);
+  assert.equal(prefGet.enabled, true);
+  assert.equal(prefPut.ok, true);
+  assert.ok(prefUrls.every((u) => u.includes('firebasedatabase.app') && u.endsWith('/calculator/prefs.json')));
+});
 

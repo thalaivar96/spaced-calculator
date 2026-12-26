@@ -1,0 +1,5 @@
+/* SPACED — Convenience Single-File Theme Entry */
+@import './tokens.css';
+@import './base.css';
+@import './shell.css';
+@import './components.css';

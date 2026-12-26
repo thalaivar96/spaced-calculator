@@ -1,14 +1,14 @@
 // SPACED / CALCULATOR — Pure vanilla DOM application (zero bundler, zero Firebase SDK).
-import { clearSession, readSession, signInWithRtdb, signUpWithRtdb } from './auth.js';
+import { clearSession, readSession, signInWithFirestore, signUpWithFirestore } from './auth.js';
 import { formatHistoryTimestamp, isAppleDesktop } from './format.js';
 import {
   createHistoryEntry,
   fetchSyncPrefFromRtdb,
-  pushHistoryToRtdb,
+  pushHistoryToFirestore,
   pushSyncPrefToRtdb,
   readLocalHistory,
   readLocalSyncPref,
-  syncHistoryFromRtdb,
+  syncHistoryFromFirestore,
   writeLocalHistory,
   writeLocalSyncPref,
 } from './history.js';
@@ -426,8 +426,8 @@ function renderAuthView() {
     msgEl.hidden = true;
 
     const result = isSignup
-      ? await signUpWithRtdb(state.authUsernameDraft, state.authPasswordDraft)
-      : await signInWithRtdb(state.authUsernameDraft, state.authPasswordDraft);
+      ? await signUpWithFirestore(state.authUsernameDraft, state.authPasswordDraft)
+      : await signInWithFirestore(state.authUsernameDraft, state.authPasswordDraft);
 
     state.authBusy = false;
 
@@ -663,7 +663,7 @@ function dispatchCalc(action) {
     const item = createHistoryEntry(next.historyEntry);
     state.history = writeLocalHistory([item, ...state.history]);
     if (state.session && state.syncHistory) {
-      pushHistoryToRtdb(state.session.username, state.history).catch(() => {});
+      pushHistoryToFirestore(state.session.username, state.history).catch(() => {});
     }
   }
 
@@ -931,7 +931,7 @@ async function triggerHistorySync({ showErrorNote = false } = {}) {
     state.historySyncError = '';
     return;
   }
-  const result = await syncHistoryFromRtdb(state.session.username, state.history);
+  const result = await syncHistoryFromFirestore(state.session.username, state.history);
   state.history = result.items;
   state.historySyncError = result.ok ? '' : showErrorNote ? 'No connection' : '';
   if (state.route === 'history') {
@@ -961,7 +961,7 @@ function renderHistoryView() {
     undoSnapshot = [...state.history];
     state.history = writeLocalHistory([]);
     if (state.session && state.syncHistory) {
-      pushHistoryToRtdb(state.session.username, []).catch(() => {});
+      pushHistoryToFirestore(state.session.username, []).catch(() => {});
     }
     render();
     showToast('Cleared', {
@@ -973,7 +973,7 @@ function renderHistoryView() {
         undoSnapshot = null;
         state.history = writeLocalHistory(restored);
         if (state.session && state.syncHistory) {
-          pushHistoryToRtdb(state.session.username, state.history).catch(() => {});
+          pushHistoryToFirestore(state.session.username, state.history).catch(() => {});
         }
         if (state.route === 'history') render();
       },

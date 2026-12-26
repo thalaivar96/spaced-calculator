@@ -1,0 +1,113 @@
+rules_version = '2';
+
+// Reference Firestore Security Rules for project `spaced-2027` (`(default)` database).
+// Publish these rules in the Firebase Console -> Firestore Database -> Rules.
+//
+// Security note: SPACED intentionally uses custom client-side PBKDF2-HMAC-SHA256
+// username/password credentials without Firebase Authentication (request.auth == null).
+// These rules prevent directory listing (scraping usernames/history), enforce exact field
+// schemas and bounds on accounts and minimal calculation history, verify parent account
+// existence before storing history, and forbid client-side account overwrites or deletes.
+// Sync preferences (historySync ON/OFF) stay in Firebase Realtime Database.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUsername(username) {
+      return username is string
+        && username.size() >= 3
+        && username.size() <= 20
+        && username.matches('^[a-z0-9_-]{3,20}$');
+    }
+
+    function isValidAccount(username, data) {
+      return data.keys().hasAll(['username', 'salt', 'hash', 'iterations', 'createdAt'])
+        && data.keys().hasOnly(['username', 'salt', 'hash', 'iterations', 'createdAt'])
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 20
+        && data.username == username
+        && data.salt is string
+        && data.salt.size() == 32
+        && data.salt.matches('^[0-9a-fA-F]{32}$')
+        && data.hash is string
+        && data.hash.size() == 64
+        && data.hash.matches('^[0-9a-fA-F]{64}$')
+        && data.iterations is int
+        && data.iterations >= 100000
+        && data.iterations <= 1000000
+        && data.createdAt is string
+        && data.createdAt.size() >= 10
+        && data.createdAt.size() <= 40;
+    }
+
+    function isValidHistoryItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'rawAtoms', 'angleMode', 'timestamp'])
+        && item.keys().hasOnly(['id', 'rawAtoms', 'angleMode', 'timestamp'])
+        && item.id is string
+        && item.id.size() >= 1
+        && item.id.size() <= 100
+        && item.angleMode is string
+        && (item.angleMode == 'DEG' || item.angleMode == 'RAD')
+        && item.timestamp is string
+        && item.timestamp.size() >= 10
+        && item.timestamp.size() <= 40
+        && item.rawAtoms is list
+        && item.rawAtoms.size() >= 1
+        && item.rawAtoms.size() <= 200
+        && item.rawAtoms[0] is string
+        && item.rawAtoms[0].size() >= 1
+        && item.rawAtoms[0].size() <= 20;
+    }
+
+    function isValidHistory(data) {
+      return data.keys().hasAll(['items', 'updatedAt'])
+        && data.keys().hasOnly(['items', 'updatedAt'])
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 10
+        && data.updatedAt.size() <= 40
+        && data.items is list
+        && data.items.size() <= 50
+        && (data.items.size() == 0 || isValidHistoryItem(data.items[0]));
+    }
+
+    match /accounts/{username} {
+      // Single-document lookup only; listing all accounts is blocked.
+      allow get: if isValidUsername(username);
+      allow list: if false;
+
+      // Immutable account creation; overwrites and deletions are blocked client-side.
+      allow create: if isValidUsername(username) && isValidAccount(username, incoming());
+      allow update, delete: if false;
+
+      match /calculator/history {
+        allow get: if isValidUsername(username);
+        allow list: if false;
+
+        allow create: if isValidUsername(username)
+          && isValidHistory(incoming())
+          && exists(/databases/$(database)/documents/accounts/$(username));
+
+        allow update: if isValidUsername(username)
+          && isValidHistory(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt'])
+          && exists(/databases/$(database)/documents/accounts/$(username));
+
+        allow delete: if false;
+      }
+    }
+  }
+}

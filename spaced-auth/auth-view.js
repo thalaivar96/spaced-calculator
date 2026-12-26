@@ -1,7 +1,12 @@
 // Standalone reusable SPACED / AUTH screen component.
 // Drop-in match to the SPACED / CALCULATOR sign-in & create-account UI.
 
-import { RTDB_BASE_URL, SESSION_STORAGE_KEY, signInWithRtdb, signUpWithRtdb } from './auth.js';
+import {
+  FIRESTORE_BASE_URL,
+  SESSION_STORAGE_KEY,
+  signInWithFirestore,
+  signUpWithFirestore,
+} from './auth.js';
 import { isAppleDesktop } from './validation.js';
 
 function el(tag, className, text) {
@@ -18,7 +23,7 @@ function el(tag, className, text) {
  * - appVersion: string (default 'v1.0.0')
  * - brandLabel: string (default 'SPACED')
  * - authLabel: string (default 'AUTH')
- * - rtdbBaseUrl: string (defaults to shared SPACED RTDB URL)
+ * - firestoreBaseUrl: string (defaults to shared SPACED Firestore REST documents URL)
  * - sessionKey: string (defaults to 'spaced:session')
  * - initialMode: 'signin' | 'signup' (default 'signin')
  * - onAuthenticated: (session) => void
@@ -27,7 +32,7 @@ export function createAuthView({
   appVersion = 'v1.0.0',
   brandLabel = 'SPACED',
   authLabel = 'AUTH',
-  rtdbBaseUrl = RTDB_BASE_URL,
+  firestoreBaseUrl = FIRESTORE_BASE_URL,
   sessionKey = SESSION_STORAGE_KEY,
   initialMode = 'signin',
   onAuthenticated = () => {},
@@ -220,10 +225,10 @@ export function createAuthView({
       submitBtn.textContent = isSignup ? 'CREATING...' : 'SIGNING IN...';
       msgEl.hidden = true;
 
-      const opts = { baseUrl: rtdbBaseUrl, storageKey: sessionKey };
+      const opts = { baseUrl: firestoreBaseUrl, storageKey: sessionKey };
       const result = isSignup
-        ? await signUpWithRtdb(usernameDraft, passwordDraft, opts)
-        : await signInWithRtdb(usernameDraft, passwordDraft, opts);
+        ? await signUpWithFirestore(usernameDraft, passwordDraft, opts)
+        : await signInWithFirestore(usernameDraft, passwordDraft, opts);
 
       busy = false;
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'spaced-calculator-v1.0.0-r3';
+const CACHE_NAME = 'spaced-calculator-v1.0.0-r6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -45,8 +45,13 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never cache Firebase RTDB REST calls — auth and sync stay live or fail cleanly offline.
-  if (url.hostname.includes('firebasedatabase.app')) return;
+  // Never cache Firebase RTDB or Firestore REST calls — auth and sync stay live or fail cleanly offline.
+  if (
+    url.hostname.includes('firebasedatabase.app') ||
+    url.hostname === 'firestore.googleapis.com'
+  ) {
+    return;
+  }
 
   // Cache Google Fonts with cache-first so Space Mono stays available offline.
   if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
