@@ -1,0 +1,51 @@
+{
+  "entities": {
+    "Account": {
+      "title": "Account",
+      "description": "SPACED suite username credential record using client-side PBKDF2-HMAC-SHA256 hashing. Document ID matches normalized username.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "Exact normalized lowercase username matching the document ID.",
+          "minLength": 3,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9_-]{3,20}$"
+        },
+        "salt": {
+          "type": "string",
+          "description": "16-byte random salt encoded as 32 hex characters.",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "hash": {
+          "type": "string",
+          "description": "PBKDF2-HMAC-SHA256 derived key (256-bit) encoded as 64 hex characters.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "iterations": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count (100000 to 1000000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO-8601 creation timestamp string.",
+          "minLength": 10,
+          "maxLength": 40
+        }
+      },
+      "required": ["username", "salt", "hash", "iterations", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/accounts/{username}": {
+      "schema": {
+        "$ref": "#/entities/Account"
+      },
+      "description": "Immutable client-side account records keyed by normalized username. Directory listing, updates, and deletes are denied client-side."
+    }
+  }
+}

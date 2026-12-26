@@ -1,0 +1,28 @@
+// App-Specific Firestore Subcollection Extension Template
+// Paste inside `match /accounts/{username}` or pass to `spaced-compose-rules --ext <file>`.
+//
+// Available helpers from firestore.base.rules:
+//   incoming()                -> request.resource.data
+//   existing()                -> resource.data
+//   isValidUsername(username) -> matches ^[a-z0-9_-]{3,20}$
+//   accountExists(username)   -> checks parent /accounts/{username} exists
+
+match /YOUR_APP_ID/{docId} {
+  allow get: if isValidUsername(username);
+  allow list: if false;
+
+  allow create: if isValidUsername(username)
+    && accountExists(username)
+    && incoming().keys().hasAll(['updatedAt'])
+    && incoming().updatedAt is string
+    && incoming().updatedAt.size() >= 10
+    && incoming().updatedAt.size() <= 40;
+
+  allow update: if isValidUsername(username)
+    && accountExists(username)
+    && incoming().updatedAt is string
+    && incoming().updatedAt.size() >= 10
+    && incoming().updatedAt.size() <= 40;
+
+  allow delete: if false;
+}

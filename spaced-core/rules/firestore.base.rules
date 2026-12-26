@@ -1,0 +1,72 @@
+rules_version = '2';
+
+// SPACED Core Firestore Security Rules (Base Account Contract)
+// Shared project: `spaced-2027` (`(default)` database).
+//
+// Security note: SPACED uses client-side PBKDF2-HMAC-SHA256 username/password
+// credentials via Cloud Firestore REST API v1 (request.auth == null).
+// These base rules prevent directory listing, enforce exact field schemas and
+// PBKDF2 bounds on /accounts/{username}, and forbid overwrites or deletions.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUsername(username) {
+      return username is string
+        && username.size() >= 3
+        && username.size() <= 20
+        && username.matches('^[a-z0-9_-]{3,20}$');
+    }
+
+    function isValidAccount(username, data) {
+      return data.keys().hasAll(['username', 'salt', 'hash', 'iterations', 'createdAt'])
+        && data.keys().hasOnly(['username', 'salt', 'hash', 'iterations', 'createdAt'])
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 20
+        && data.username == username
+        && data.salt is string
+        && data.salt.size() == 32
+        && data.salt.matches('^[0-9a-fA-F]{32}$')
+        && data.hash is string
+        && data.hash.size() == 64
+        && data.hash.matches('^[0-9a-fA-F]{64}$')
+        && data.iterations is int
+        && data.iterations >= 100000
+        && data.iterations <= 1000000
+        && data.createdAt is string
+        && data.createdAt.size() >= 10
+        && data.createdAt.size() <= 40;
+    }
+
+    function accountExists(username) {
+      return exists(/databases/$(database)/documents/accounts/$(username));
+    }
+
+    match /accounts/{username} {
+      // Single-document lookup only; listing all accounts is blocked.
+      allow get: if isValidUsername(username);
+      allow list: if false;
+
+      // Immutable account creation; overwrites and deletions are blocked client-side.
+      allow create: if isValidUsername(username) && isValidAccount(username, incoming());
+      allow update, delete: if false;
+
+      // {{APP_ACCOUNT_SUBCOLLECTIONS}}
+    }
+
+    // {{APP_ROOT_MATCHES}}
+  }
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0E0E0E" />
+    <title>SPACED / CORE — Auth Demo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../css/spaced-theme.css" />
+  </head>
+  <body>
+    <div id="app" class="app-root"></div>
+
+    <script type="module">
+      import {
+        applyTheme,
+        clearSession,
+        createAuthView,
+        readSession,
+        readTheme,
+      } from '../js/index.js';
+
+      applyTheme(readTheme());
+      const root = document.getElementById('app');
+
+      function showSignedIn(session) {
+        root.innerHTML = '';
+        const screen = document.createElement('main');
+        screen.className = 'auth-screen';
+
+        const card = document.createElement('section');
+        card.className = 'auth-card';
+        card.style.textAlign = 'center';
+
+        const kicker = document.createElement('div');
+        kicker.className = 'auth-kicker';
+        kicker.textContent = 'SPACED / DEMO';
+
+        const title = document.createElement('h1');
+        title.className = 'auth-title';
+        title.textContent = 'SIGNED IN';
+
+        const sub = document.createElement('p');
+        sub.className = 'auth-subtitle mono';
+        sub.style.marginBottom = '28px';
+        sub.textContent = session.username;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-outline btn-full';
+        btn.textContent = 'LOG OUT';
+        btn.addEventListener('click', () => {
+          clearSession();
+          mount();
+        });
+
+        card.append(kicker, title, sub, btn);
+        screen.appendChild(card);
+        root.appendChild(screen);
+      }
+
+      function mount() {
+        root.innerHTML = '';
+        const existing = readSession();
+        if (existing) {
+          showSignedIn(existing);
+          return;
+        }
+        root.appendChild(
+          createAuthView({
+            appVersion: 'v1.0.0',
+            onAuthenticated: (session) => showSignedIn(session),
+          })
+        );
+      }
+
+      mount();
+    </script>
+  </body>
+</html>
