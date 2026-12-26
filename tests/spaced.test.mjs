@@ -14,23 +14,26 @@ import {
   decimalSub,
   formatDisplayNumber,
   reduceCalculator,
-} from '../public/js/math.js';
+} from '../src/math.js';
 import {
-  formatHistoryTimestamp,
   formatIndianDate,
+  formatSpacedTimestamp as formatHistoryTimestamp,
   formatTime12Hour,
+} from '@spaced/core/format';
+import {
   isValidPassword,
   isValidUsername,
   normalizeUsername,
-} from '../public/js/format.js';
+} from '@spaced/core/auth/validation';
 import {
   PBKDF2_ITERATIONS,
   derivePasswordHashHex,
   generateSaltHex,
   timingSafeEqualHex,
-} from '../public/js/crypto.js';
+} from '@spaced/core/auth/crypto';
 import {
   MAX_HISTORY_ITEMS,
+  RTDB_BASE_URL,
   decodeHistoryDocument,
   encodeHistoryDocument,
   fetchSyncPrefFromRtdb,
@@ -41,15 +44,14 @@ import {
   pushHistoryToFirestore,
   pushSyncPrefToRtdb,
   syncHistoryFromFirestore,
-} from '../public/js/history.js';
+} from '../src/history.js';
 import {
   FIRESTORE_BASE_URL,
-  RTDB_BASE_URL,
   decodeAccountDocument,
   encodeAccountFields,
   signInWithFirestore,
   signUpWithFirestore,
-} from '../public/js/auth.js';
+} from '@spaced/core/auth/client';
 
 function applyActions(actions) {
   return actions.reduce((s, a) => reduceCalculator(s, a), createInitialState());

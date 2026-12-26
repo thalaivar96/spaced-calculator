@@ -1,0 +1,49 @@
+// SPACED / CALCULATOR — Firestore Subcollection Rules Extension
+// Composed with @spaced/core base rules via `npm run compose-rules`.
+
+match /calculator/history {
+  function isValidHistoryItem(item) {
+    return item is map
+      && item.keys().hasAll(['id', 'rawAtoms', 'angleMode', 'timestamp'])
+      && item.keys().hasOnly(['id', 'rawAtoms', 'angleMode', 'timestamp'])
+      && item.id is string
+      && item.id.size() >= 1
+      && item.id.size() <= 100
+      && item.angleMode is string
+      && (item.angleMode == 'DEG' || item.angleMode == 'RAD')
+      && item.timestamp is string
+      && item.timestamp.size() >= 10
+      && item.timestamp.size() <= 40
+      && item.rawAtoms is list
+      && item.rawAtoms.size() >= 1
+      && item.rawAtoms.size() <= 200
+      && item.rawAtoms[0] is string
+      && item.rawAtoms[0].size() >= 1
+      && item.rawAtoms[0].size() <= 20;
+  }
+
+  function isValidHistory(data) {
+    return data.keys().hasAll(['items', 'updatedAt'])
+      && data.keys().hasOnly(['items', 'updatedAt'])
+      && data.updatedAt is string
+      && data.updatedAt.size() >= 10
+      && data.updatedAt.size() <= 40
+      && data.items is list
+      && data.items.size() <= 50
+      && (data.items.size() == 0 || isValidHistoryItem(data.items[0]));
+  }
+
+  allow get: if isValidUsername(username);
+  allow list: if false;
+
+  allow create: if isValidUsername(username)
+    && isValidHistory(incoming())
+    && accountExists(username);
+
+  allow update: if isValidUsername(username)
+    && isValidHistory(incoming())
+    && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt'])
+    && accountExists(username);
+
+  allow delete: if false;
+}

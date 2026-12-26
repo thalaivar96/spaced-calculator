@@ -2,10 +2,11 @@
 // Firestore stores only { items: [{ id, rawAtoms, angleMode, timestamp }], updatedAt } — no redundant username or results.
 // Derived expression/result/rawResult are recalculated locally in standard 12-digit precision and cached in localStorage.
 // Sync preference (historySync ON/OFF) intentionally remains on Firebase Realtime Database.
-import { FIRESTORE_BASE_URL, RTDB_BASE_URL } from './auth.js';
-import { isValidUsername, normalizeUsername } from './format.js';
+import { FIRESTORE_BASE_URL } from '@spaced/core/auth/client';
+import { isValidUsername, normalizeUsername } from '@spaced/core/auth/validation';
 import { evaluateAtoms, formatDisplayNumber, formatExpressionAtoms } from './math.js';
 
+export const RTDB_BASE_URL = 'https://spaced-2027-default-rtdb.asia-southeast1.firebasedatabase.app';
 export const HISTORY_STORAGE_KEY = 'spaced:calculator:history';
 export const SYNC_PREF_STORAGE_KEY = 'spaced:calculator:syncHistory';
 export const MAX_HISTORY_ITEMS = 50;

@@ -1,0 +1,731 @@
+/* SPACED / CALCULATOR — App Stylesheet extending @spaced/core */
+/* Zero gradients, zero drop shadows, zero neon/glow, zero emojis. */
+
+@import '@spaced/core/css';
+
+:root,
+html[data-theme='dark'] {
+  --text-tertiary: #666666;
+}
+
+html[data-theme='light'] {
+  --text-tertiary: #767676;
+}
+
+/* =====================================================================
+ * Main Calculator Screen — Real-Time Single-Line Expression + Fit-to-Screen
+ * ===================================================================== */
+body.is-app-view,
+body.is-calc-view {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.calc-shell {
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.calc-shell .top-header {
+  height: 52px;
+  padding: 0 12px;
+}
+
+.calc-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 0 12px max(12px, env(safe-area-inset-bottom));
+  min-height: 0;
+  overflow: hidden;
+}
+
+.display-area {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-end;
+  min-height: 92px;
+  padding: 24px 6px 12px;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.display-badges {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.angle-badge {
+  padding: 3px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary);
+  background: transparent;
+  transition: color 90ms ease, background-color 90ms ease;
+}
+
+.angle-badge:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+}
+
+.hp-badge {
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+.display-expression {
+  width: 100%;
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  font-size: 42px;
+  font-weight: 400;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  cursor: text;
+  transition: color 90ms ease;
+}
+
+.display-expression::-webkit-scrollbar {
+  display: none;
+}
+
+.display-expression.is-evaluated {
+  min-height: 28px;
+  font-size: 18px;
+  letter-spacing: 0;
+  color: var(--text-secondary);
+}
+
+.expr-tok {
+  display: inline-block;
+  flex: 0 0 auto;
+  white-space: pre;
+  user-select: none;
+}
+
+.expr-op {
+  color: var(--text-secondary);
+  margin: 0 0.14em;
+}
+
+.expr-eq {
+  display: inline-block;
+  flex: 0 0 auto;
+  white-space: pre;
+  color: var(--text-tertiary);
+  margin-left: 0.2em;
+}
+
+.expr-caret {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 2px;
+  height: 1.05em;
+  margin: 0 1px;
+  background-color: var(--text-primary);
+  animation: spacedCaretBlink 1.05s steps(1, end) infinite;
+}
+
+@keyframes spacedCaretBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.display-readout-btn {
+  width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  align-items: baseline;
+  text-align: right;
+  padding: 4px 2px;
+  border-radius: 8px;
+  min-height: 46px;
+  transition: opacity 90ms ease;
+}
+
+.display-readout-btn:active {
+  opacity: 0.7;
+}
+
+.display-readout {
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: clip;
+  user-select: all;
+  transition: color 90ms ease;
+}
+
+.display-readout.is-evaluated {
+  font-size: 48px;
+  color: var(--text-primary);
+}
+
+.display-readout.is-error {
+  color: var(--semantic-error);
+  letter-spacing: 0.01em;
+}
+
+.display-readout.is-hp-long {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: 108px;
+  padding: 1px 2px 1px 0;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  text-align: right;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.display-readout.is-hp-long::-webkit-scrollbar {
+  display: none;
+}
+
+/* Quiet toggle strip for collapsible scientific drawer */
+.sci-toggle-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  margin: 0 0 6px 2px;
+  border-radius: 6px;
+  font-size: 11px;
+  letter-spacing: 0.09em;
+  color: var(--text-tertiary);
+  background: transparent;
+  transition: color 90ms ease, background-color 90ms ease;
+}
+
+.sci-toggle-btn:hover,
+.sci-toggle-btn.is-open {
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+}
+
+/* Pad container holds scientific grid + 4x5 keypad */
+.calc-pad-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+/* Smooth portrait accordion wrapper (grid-template-rows 0fr <-> 1fr) */
+.sci-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  margin-bottom: -8px;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    margin-bottom 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0ms linear 260ms;
+}
+
+.sci-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  margin-bottom: 0;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease 40ms,
+    margin-bottom 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0ms linear 0ms;
+}
+
+.sci-collapse-inner {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Scientific grid — always grid inside animated wrapper */
+.sci-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(34px, 5.8dvh));
+  grid-template-areas:
+    "second sin cos tan deg"
+    "ln log sqrt pow fact"
+    "lparen rparen pi e inv";
+  gap: 6px;
+  transform: translateY(-6px);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sci-collapse.is-open .sci-grid,
+.sci-grid.is-open {
+  transform: translateY(0);
+}
+
+.sci-key {
+  background-color: var(--bg-key-utility);
+  color: var(--text-secondary);
+  font-family: 'Space Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 400;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  padding: 0 2px;
+}
+
+.sci-key:hover {
+  color: var(--text-primary);
+}
+
+.sci-toggle-key {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.sci-toggle-key.is-active {
+  border-color: var(--border-strong);
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.sci-key[data-sci="second"] { grid-area: second; }
+.sci-key[data-sci="sin"] { grid-area: sin; }
+.sci-key[data-sci="cos"] { grid-area: cos; }
+.sci-key[data-sci="tan"] { grid-area: tan; }
+.sci-key[data-sci="deg"] { grid-area: deg; font-size: 11px; letter-spacing: 0.05em; }
+.sci-key[data-sci="ln"] { grid-area: ln; }
+.sci-key[data-sci="log"] { grid-area: log; }
+.sci-key[data-sci="sqrt"] { grid-area: sqrt; font-size: 15px; }
+.sci-key[data-sci="pow"] { grid-area: pow; font-size: 15px; }
+.sci-key[data-sci="fact"] { grid-area: fact; }
+.sci-key[data-sci="lparen"] { grid-area: lparen; }
+.sci-key[data-sci="rparen"] { grid-area: rparen; }
+.sci-key[data-sci="pi"] { grid-area: pi; font-size: 15px; }
+.sci-key[data-sci="e"] { grid-area: e; }
+.sci-key[data-sci="inv"] { grid-area: inv; font-size: 12px; }
+
+/* Keypad — 4 cols x 5 rows, fits any mobile viewport cleanly */
+.keypad {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(5, minmax(46px, min(10.2dvh, 66px)));
+  gap: clamp(6px, 1.3dvh, 10px);
+  flex: 0 0 auto;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    gap 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.calc-shell.is-sci-open .keypad {
+  grid-template-rows: repeat(5, minmax(42px, min(8.2dvh, 56px)));
+  gap: clamp(5px, 1dvh, 8px);
+}
+
+.key {
+  width: 100%;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: 'Space Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 1;
+  user-select: none;
+  transition: background-color 85ms ease, color 85ms ease, border-color 85ms ease, opacity 85ms ease;
+}
+
+.key:hover {
+  background-color: var(--bg-surface-hover);
+}
+
+.key:active,
+.key.is-pressed {
+  background-color: var(--bg-surface-press);
+}
+
+.key-utility {
+  background-color: var(--bg-key-utility);
+  color: var(--text-secondary);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.key-utility svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.5;
+}
+
+.key-operator {
+  background-color: var(--bg-key-operator);
+  color: var(--text-primary);
+  font-size: 24px;
+  border: 1px solid transparent;
+}
+
+.key-operator.is-active {
+  border-color: var(--border-strong);
+  background-color: var(--bg-surface-hover);
+}
+
+.key-equals {
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  font-size: 26px;
+}
+
+.key-equals:hover {
+  background-color: var(--btn-primary-hover);
+}
+
+.key-equals:active,
+.key-equals.is-pressed {
+  background-color: var(--btn-primary-press);
+}
+
+/* Desktop: compact 440px default; smoothly glides to 720px side-by-side when SCI toggled ON */
+@media (min-width: 900px) {
+  .calc-shell {
+    max-width: 440px;
+    justify-content: center;
+    transition: max-width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .calc-shell.is-sci-open {
+    max-width: 720px;
+  }
+
+  .calc-shell .top-header {
+    height: 58px;
+    padding: 0 16px;
+  }
+
+  .calc-main {
+    flex: 0 0 auto;
+    min-height: 600px;
+    justify-content: flex-end;
+    padding: 0 16px 32px;
+  }
+
+  .display-area {
+    padding: 24px 4px 18px;
+    gap: 10px;
+  }
+
+  .display-expression {
+    min-height: 64px;
+  }
+
+  .display-expression.is-evaluated {
+    min-height: 28px;
+  }
+
+  .display-readout-btn {
+    min-height: 62px;
+  }
+
+  .calc-pad-area {
+    display: grid;
+    grid-template-columns: 0fr 4fr;
+    column-gap: 0;
+    align-items: stretch;
+    transition:
+      grid-template-columns 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      column-gap 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .calc-shell.is-sci-open .calc-pad-area {
+    grid-template-columns: 3fr 4fr;
+    column-gap: 12px;
+  }
+
+  .sci-collapse {
+    grid-template-rows: 1fr;
+    margin-bottom: 0;
+    min-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity 180ms ease,
+      visibility 0ms linear 280ms;
+  }
+
+  .sci-collapse.is-open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+      opacity 220ms ease 50ms,
+      visibility 0ms linear 0ms;
+  }
+
+  .sci-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(5, 66px);
+    grid-template-areas:
+      "second lparen rparen"
+      "sin cos tan"
+      "ln log sqrt"
+      "pow fact inv"
+      "pi e deg";
+    gap: 12px;
+    transform: translateX(-10px);
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .sci-collapse.is-open .sci-grid {
+    transform: translateX(0);
+  }
+
+  .sci-key {
+    font-size: 14px;
+    border-radius: 12px;
+  }
+
+  .keypad,
+  .calc-shell.is-sci-open .keypad {
+    grid-template-rows: repeat(5, 66px);
+    gap: 12px;
+  }
+}
+
+/* Compact 360px phones */
+@media (max-width: 375px) {
+  .key {
+    border-radius: 10px;
+    font-size: 20px;
+  }
+
+  .sci-key {
+    font-size: 12px;
+    border-radius: 8px;
+  }
+
+  .calc-shell.is-sci-open .display-area {
+    min-height: 82px;
+    padding-top: 22px;
+    padding-bottom: 6px;
+  }
+
+  .sci-grid {
+    grid-template-rows: repeat(3, 36px);
+    gap: 5px;
+  }
+
+  .calc-shell.is-sci-open .keypad {
+    grid-template-rows: repeat(5, minmax(40px, 7.8dvh));
+    gap: 5px;
+  }
+}
+
+/* Short mobile screens & landscape — auto-split 3x5 scientific left + 4x5 keypad right */
+@media (max-height: 520px) {
+  .calc-shell {
+    max-width: 860px;
+  }
+
+  .calc-shell .top-header {
+    height: 42px;
+  }
+
+  .calc-main {
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .display-area {
+    min-height: 68px;
+    padding: 6px 6px 8px;
+    gap: 2px;
+  }
+
+  .display-badges {
+    top: 2px;
+    left: 2px;
+  }
+
+  .display-expression {
+    min-height: 40px;
+  }
+
+  .display-readout-btn {
+    min-height: 28px;
+    padding: 2px 2px;
+  }
+
+  .sci-toggle-btn {
+    display: none;
+  }
+
+  .calc-pad-area {
+    display: grid;
+    grid-template-columns: 3fr 4fr;
+    gap: 8px;
+    align-items: stretch;
+  }
+
+  .sci-collapse,
+  .sci-collapse.is-open {
+    grid-template-rows: 1fr;
+    margin-bottom: 0;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: none;
+  }
+
+  .sci-grid,
+  .sci-grid.is-open {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(5, minmax(34px, 10dvh));
+    grid-template-areas:
+      "second lparen rparen"
+      "sin cos tan"
+      "ln log sqrt"
+      "pow fact inv"
+      "pi e deg";
+    gap: 6px;
+    transform: none;
+  }
+
+  .sci-key {
+    font-size: 13px;
+    border-radius: 8px;
+  }
+
+  .keypad,
+  .calc-shell.is-sci-open .keypad {
+    grid-template-rows: repeat(5, minmax(34px, 10dvh));
+    gap: 6px;
+  }
+
+  .key {
+    font-size: 18px;
+    border-radius: 8px;
+  }
+}
+
+/* =====================================================================
+ * History Screen (#/history)
+ * ===================================================================== */
+.sync-note {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--semantic-error);
+  padding: 0 2px 12px;
+}
+
+.history-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 260px;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  list-style: none;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.history-row {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.history-item-btn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 16px 6px;
+  text-align: right;
+  transition: background-color 90ms ease;
+}
+
+.history-item-btn:hover {
+  background-color: var(--bg-surface);
+}
+
+.history-item-btn:active {
+  background-color: var(--bg-surface-hover);
+}
+
+.history-expr {
+  font-size: 13px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.history-result {
+  font-size: 24px;
+  line-height: 1.2;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.history-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}

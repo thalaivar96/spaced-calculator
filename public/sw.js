@@ -1,22 +1,13 @@
-const CACHE_NAME = 'spaced-calculator-v1.0.0-r6';
+const CACHE_NAME = 'spaced-calculator-v1.0.0-r7';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css',
   './manifest.json',
   './icon.svg',
   './icon-192.png',
   './icon-512.png',
   './icon-maskable-512.png',
-  './apple-touch-icon.png',
-  './js/app.js',
-  './js/math.js',
-  './js/format.js',
-  './js/crypto.js',
-  './js/theme.js',
-  './js/auth.js',
-  './js/history.js',
-  './js/icons.js'
+  './apple-touch-icon.png'
 ];
 
 self.addEventListener('install', (event) => {

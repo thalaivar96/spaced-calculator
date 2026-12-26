@@ -1,6 +1,19 @@
-// SPACED / CALCULATOR — Pure vanilla DOM application (zero bundler, zero Firebase SDK).
-import { clearSession, readSession, signInWithFirestore, signUpWithFirestore } from './auth.js';
-import { formatHistoryTimestamp, isAppleDesktop } from './format.js';
+// SPACED / CALCULATOR — Vanilla DOM application built on @spaced/core.
+import './styles.css';
+import { clearSession, readSession } from '@spaced/core/auth/client';
+import { createAuthView } from '@spaced/core/auth/view';
+import { formatSpacedTimestamp } from '@spaced/core/format';
+import { iconBackspace, iconHistory, iconSettings } from '@spaced/core/icons';
+import {
+  detectIOS,
+  detectStandalone,
+  registerServiceWorker,
+  watchInstallPrompt,
+} from '@spaced/core/pwa';
+import { createHashRouter } from '@spaced/core/router';
+import { buildBrandMark, createAboutContent, createAppShell, mountSplash } from '@spaced/core/shell';
+import { applyTheme, readTheme } from '@spaced/core/theme';
+import { showToast } from '@spaced/core/toast';
 import {
   createHistoryEntry,
   fetchSyncPrefFromRtdb,
@@ -12,7 +25,6 @@ import {
   writeLocalHistory,
   writeLocalSyncPref,
 } from './history.js';
-import { iconBack, iconBackspace, iconHistory, iconSettings } from './icons.js';
 import {
   buildExpressionSegments,
   computeDisplayFontSize,
@@ -21,10 +33,8 @@ import {
   formatDisplayNumber,
   reduceCalculator,
 } from './math.js';
-import { THEME_DARK, applyTheme, readTheme, toggleTheme } from './theme.js';
 
 const APP_VERSION = 'v1.0.0';
-const APP_STATUS_BADGE = '[ He ]';
 const APP_LAUNCH_DATE = '25/12/2026';
 const SOURCE_URL = 'https://github.com/thalaivar96/spaced-calculator';
 const SPLASH_DURATION_MS = 500;
@@ -63,13 +73,6 @@ const state = {
   syncHistory: readLocalSyncPref(),
   syncPrefBusy: false,
   historySyncError: '',
-  authMode: 'signin', // 'signin' | 'signup'
-  authBusy: false,
-  authShowPassword: false,
-  authMessage: '',
-  authMessageIsError: false,
-  authUsernameDraft: '',
-  authPasswordDraft: '',
   sciOpen: false,
   sciSecond: false,
   deferredInstallPrompt: null,
@@ -78,7 +81,6 @@ const state = {
   showIOSGuide: false,
 };
 
-let toastTimer = null;
 let undoSnapshot = null;
 let readoutResizeObserver = null;
 let displayReadoutRef = null;
@@ -91,44 +93,6 @@ let calcShellRef = null;
 let lastRenderedRoute = null;
 let keypadButtons = new Map();
 let sciButtons = new Map();
-
-function detectStandalone() {
-  return (
-    window.matchMedia?.('(display-mode: standalone)').matches ||
-    window.navigator.standalone === true
-  );
-}
-
-function detectIOS() {
-  const ua = window.navigator.userAgent.toLowerCase();
-  return /iphone|ipad|ipod/.test(ua);
-}
-
-function parseRoute() {
-  const hash = window.location.hash || '#/';
-  if (hash.startsWith('#/history')) return 'history';
-  if (hash.startsWith('#/about') || hash.startsWith('#/settings')) return 'about';
-  return 'calc';
-}
-
-function navigate(route) {
-  const target = route === 'history' ? '#/history' : route === 'about' ? '#/about' : '#/';
-  state.route = route;
-  render();
-  if (state.session && route === 'history') {
-    if (state.syncHistory) {
-      triggerHistorySync({ showErrorNote: true });
-    } else {
-      state.historySyncError = '';
-    }
-  }
-  if (state.session && route === 'about') {
-    refreshSyncPrefFromRtdb();
-  }
-  if (window.location.hash !== target) {
-    window.location.hash = target;
-  }
-}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -143,45 +107,37 @@ function clearChildren(node) {
   }
 }
 
-// =====================================================================
-// Toast notifications (terse copy + optional UNDO action)
-// =====================================================================
-function dismissToast() {
-  if (toastTimer) {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-  }
-  clearChildren(toastRegionEl);
+// Always start on the calculator home page when the app opens or reloads.
+if (window.location.hash && window.location.hash !== '#/') {
+  history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/`);
 }
 
-function showToast(message, { actionLabel = '', onAction = null, duration = 2200 } = {}) {
-  dismissToast();
-  const toast = el('div', 'toast');
-  toast.appendChild(el('span', '', message));
+const router = createHashRouter({
+  routes: ['calc', 'history', 'about'],
+  defaultRoute: 'calc',
+  enableEscapeBack: false,
+  onChange: (nextRoute) => {
+    state.route = nextRoute;
+    render();
+    onRouteEntered(nextRoute);
+  },
+});
 
-  if (actionLabel && typeof onAction === 'function') {
-    const btn = el('button', 'toast-action', actionLabel);
-    btn.type = 'button';
-    btn.addEventListener('click', () => {
-      onAction();
-      dismissToast();
-    });
-    toast.appendChild(btn);
+function onRouteEntered(route) {
+  if (!state.session) return;
+  if (route === 'history') {
+    if (state.syncHistory) {
+      triggerHistorySync({ showErrorNote: true });
+    } else {
+      state.historySyncError = '';
+    }
+  } else if (route === 'about') {
+    refreshSyncPrefFromRtdb();
   }
+}
 
-  toastRegionEl.appendChild(toast);
-  requestAnimationFrame(() => {
-    toast.classList.add('is-visible');
-  });
-
-  toastTimer = setTimeout(() => {
-    toast.classList.remove('is-visible');
-    setTimeout(() => {
-      if (toast.parentNode === toastRegionEl) {
-        toastRegionEl.removeChild(toast);
-      }
-    }, 120);
-  }, duration);
+function navigate(route) {
+  router.navigate(route, { force: true });
 }
 
 // =====================================================================
@@ -224,244 +180,7 @@ async function copyReadoutValue() {
     }
   }
 
-  showToast(copied ? 'Copied' : 'Copy failed');
-}
-
-// =====================================================================
-// Header builder
-// =====================================================================
-function buildBrandMark(appName) {
-  const mark = el('span', 'brand-mark');
-  mark.appendChild(el('span', 'spaced', 'SPACED'));
-  mark.appendChild(el('span', 'sep', '/'));
-  mark.appendChild(el('span', 'app-name', appName));
-  return mark;
-}
-
-// =====================================================================
-// Auth View (strict fidelity to unified_signin_3fa52e4d.png)
-// =====================================================================
-function renderAuthView() {
-  const isSignup = state.authMode === 'signup';
-  const screen = el('main', 'auth-screen');
-  const card = el('section', 'auth-card');
-  card.setAttribute('aria-labelledby', 'auth-title');
-
-  // Header
-  const header = el('div', 'auth-header');
-  const kicker = el('div', 'auth-kicker');
-  kicker.appendChild(document.createTextNode('SPACED'));
-  kicker.appendChild(el('span', 'slash', '/'));
-  kicker.appendChild(document.createTextNode('AUTH'));
-  header.appendChild(kicker);
-
-  const title = el('h1', 'auth-title', isSignup ? 'CREATE ACCOUNT' : 'SIGN IN');
-  title.id = 'auth-title';
-  header.appendChild(title);
-
-  header.appendChild(
-    el(
-      'p',
-      'auth-subtitle',
-      isSignup ? 'CHOOSE A SPACED USERNAME AND PASSWORD' : 'ENTER YOUR SPACED CREDENTIALS'
-    )
-  );
-  card.appendChild(header);
-
-  // Form
-  const form = el('form', 'auth-form');
-  form.noValidate = true;
-
-  // Username field
-  const userGroup = el('div', 'field-group');
-  const userLabel = el('label', 'field-label', 'USERNAME');
-  userLabel.setAttribute('for', 'auth-username');
-  userGroup.appendChild(userLabel);
-
-  const userInput = document.createElement('input');
-  userInput.id = 'auth-username';
-  userInput.className = 'field-input';
-  userInput.type = 'text';
-  userInput.placeholder = 'username';
-  userInput.autocomplete = 'username';
-  userInput.setAttribute('autocapitalize', 'none');
-  userInput.setAttribute('spellcheck', 'false');
-  userInput.value = state.authUsernameDraft;
-  userInput.disabled = state.authBusy;
-  userInput.addEventListener('input', (e) => {
-    state.authUsernameDraft = e.target.value;
-    if (state.authMessage) {
-      state.authMessage = '';
-      state.authMessageIsError = false;
-      msgEl.textContent = '';
-      msgEl.hidden = true;
-      msgEl.classList.remove('is-error');
-    }
-  });
-  userGroup.appendChild(userInput);
-  form.appendChild(userGroup);
-
-  // Password field with SHOW/HIDE toggle
-  const passGroup = el('div', 'field-group');
-  const passLabel = el('label', 'field-label', 'PASSWORD');
-  passLabel.setAttribute('for', 'auth-password');
-  passGroup.appendChild(passLabel);
-
-  const passWrap = el('div', 'field-input-wrap');
-  const passInput = document.createElement('input');
-  passInput.id = 'auth-password';
-  passInput.className = 'field-input has-toggle';
-  passInput.type = state.authShowPassword ? 'text' : 'password';
-  passInput.placeholder = isSignup ? 'min 6 characters' : '••••••••••••';
-  passInput.autocomplete = isSignup ? 'new-password' : 'current-password';
-  passInput.value = state.authPasswordDraft;
-  passInput.disabled = state.authBusy;
-  passInput.addEventListener('input', (e) => {
-    state.authPasswordDraft = e.target.value;
-    if (state.authMessage) {
-      state.authMessage = '';
-      state.authMessageIsError = false;
-      msgEl.textContent = '';
-      msgEl.hidden = true;
-      msgEl.classList.remove('is-error');
-    }
-  });
-  passWrap.appendChild(passInput);
-
-  const toggleBtn = el('button', 'field-toggle', state.authShowPassword ? 'HIDE' : 'SHOW');
-  toggleBtn.type = 'button';
-  toggleBtn.setAttribute('aria-label', state.authShowPassword ? 'Hide password' : 'Show password');
-  toggleBtn.setAttribute('aria-pressed', String(state.authShowPassword));
-  toggleBtn.addEventListener('click', () => {
-    state.authShowPassword = !state.authShowPassword;
-    passInput.type = state.authShowPassword ? 'text' : 'password';
-    toggleBtn.textContent = state.authShowPassword ? 'HIDE' : 'SHOW';
-    toggleBtn.setAttribute('aria-label', state.authShowPassword ? 'Hide password' : 'Show password');
-    toggleBtn.setAttribute('aria-pressed', String(state.authShowPassword));
-  });
-  passWrap.appendChild(toggleBtn);
-  passGroup.appendChild(passWrap);
-  form.appendChild(passGroup);
-
-  // Meta row: FORGOT PASSWORD? + shortcut hint
-  const metaRow = el('div', 'auth-meta-row');
-  if (!isSignup) {
-    const forgotBtn = el('button', 'auth-link', 'FORGOT PASSWORD?');
-    forgotBtn.type = 'button';
-    forgotBtn.addEventListener('click', () => {
-      state.authMessage = 'Reset managed manually. Contact admin.';
-      state.authMessageIsError = false;
-      msgEl.textContent = state.authMessage;
-      msgEl.hidden = false;
-      msgEl.classList.remove('is-error');
-    });
-    metaRow.appendChild(forgotBtn);
-  } else {
-    metaRow.appendChild(el('span', 'auth-security-note', 'Do not reuse real passwords.'));
-  }
-
-  const shortcut = el('span', 'auth-shortcut mono', isAppleDesktop() ? '[ ⌘ + ↵ ]' : '[ CTRL + ↵ ]');
-  shortcut.setAttribute('aria-hidden', 'true');
-  metaRow.appendChild(shortcut);
-  form.appendChild(metaRow);
-
-  // Inline message slot (errors or forgot password note)
-  const msgEl = el(
-    'p',
-    `auth-message${state.authMessageIsError ? ' is-error' : ''}`,
-    state.authMessage
-  );
-  msgEl.setAttribute('role', 'status');
-  msgEl.setAttribute('aria-live', 'polite');
-  if (!state.authMessage) {
-    msgEl.hidden = true;
-  }
-  form.appendChild(msgEl);
-
-  // Action buttons
-  const actions = el('div', 'auth-actions');
-  const submitBtn = el(
-    'button',
-    'btn btn-primary',
-    state.authBusy
-      ? isSignup
-        ? 'CREATING...'
-        : 'SIGNING IN...'
-      : isSignup
-        ? 'CREATE ACCOUNT'
-        : 'SIGN IN'
-  );
-  submitBtn.type = 'submit';
-  submitBtn.disabled = state.authBusy;
-  actions.appendChild(submitBtn);
-
-  const switchBtn = el(
-    'button',
-    'btn btn-outline',
-    isSignup ? 'BACK TO SIGN IN' : 'CREATE AN ACCOUNT'
-  );
-  switchBtn.type = 'button';
-  switchBtn.disabled = state.authBusy;
-  switchBtn.addEventListener('click', () => {
-    state.authMode = isSignup ? 'signin' : 'signup';
-    state.authMessage = '';
-    state.authMessageIsError = false;
-    render();
-  });
-  actions.appendChild(switchBtn);
-  form.appendChild(actions);
-
-  const handleSubmit = async (e) => {
-    if (e) e.preventDefault();
-    if (state.authBusy) return;
-
-    state.authBusy = true;
-    state.authMessage = '';
-    state.authMessageIsError = false;
-    submitBtn.disabled = true;
-    switchBtn.disabled = true;
-    userInput.disabled = true;
-    passInput.disabled = true;
-    submitBtn.textContent = isSignup ? 'CREATING...' : 'SIGNING IN...';
-    msgEl.hidden = true;
-
-    const result = isSignup
-      ? await signUpWithFirestore(state.authUsernameDraft, state.authPasswordDraft)
-      : await signInWithFirestore(state.authUsernameDraft, state.authPasswordDraft);
-
-    state.authBusy = false;
-
-    if (!result.ok) {
-      state.authMessage = result.error;
-      state.authMessageIsError = true;
-      render();
-      return;
-    }
-
-    state.session = result.session;
-    state.authPasswordDraft = '';
-    state.authShowPassword = false;
-    state.authMessage = '';
-    state.authMessageIsError = false;
-    state.route = 'calc';
-    render();
-    refreshSyncPrefFromRtdb({ syncIfEnabled: true });
-  };
-
-  form.addEventListener('submit', handleSubmit);
-  form.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      handleSubmit(e);
-    }
-  });
-
-  card.appendChild(form);
-
-  // Footer meta line (no SPACED.DEV placeholder domain per SPACED.md)
-  card.appendChild(el('div', 'auth-footer mono', `SESSION: SECURE · ${APP_VERSION.toUpperCase()}`));
-
-  screen.appendChild(card);
-  return screen;
+  showToast(copied ? 'Copied' : 'Copy failed', { regionEl: toastRegionEl });
 }
 
 // =====================================================================
@@ -940,19 +659,6 @@ async function triggerHistorySync({ showErrorNote = false } = {}) {
 }
 
 function renderHistoryView() {
-  const shell = el('div', 'shell');
-
-  const header = el('header', 'top-header');
-  const left = el('div', 'header-left');
-  const backBtn = el('button', 'icon-btn');
-  backBtn.type = 'button';
-  backBtn.setAttribute('aria-label', 'Back to calculator');
-  backBtn.appendChild(iconBack());
-  backBtn.addEventListener('click', () => navigate('calc'));
-  left.appendChild(backBtn);
-  left.appendChild(buildBrandMark('HISTORY'));
-  header.appendChild(left);
-
   const clearBtn = el('button', 'btn-ghost', 'CLEAR');
   clearBtn.type = 'button';
   clearBtn.disabled = state.history.length === 0;
@@ -967,6 +673,7 @@ function renderHistoryView() {
     showToast('Cleared', {
       actionLabel: 'UNDO',
       duration: 5000,
+      regionEl: toastRegionEl,
       onAction: () => {
         if (!undoSnapshot) return;
         const restored = undoSnapshot;
@@ -979,16 +686,14 @@ function renderHistoryView() {
       },
     });
   });
-  header.appendChild(clearBtn);
-  shell.appendChild(header);
 
-  const main = el('main', 'page-main');
+  const content = document.createDocumentFragment();
   if (state.historySyncError) {
-    main.appendChild(el('p', 'sync-note', state.historySyncError));
+    content.appendChild(el('p', 'sync-note', state.historySyncError));
   }
 
   if (state.history.length === 0) {
-    main.appendChild(el('div', 'history-empty mono', '0 items'));
+    content.appendChild(el('div', 'history-empty mono', '0 items'));
   } else {
     const list = el('ul', 'history-list');
     list.setAttribute('aria-label', 'Calculation history');
@@ -999,7 +704,7 @@ function renderHistoryView() {
       btn.setAttribute('aria-label', `Recall ${item.expression}`);
       btn.appendChild(el('span', 'history-expr mono', item.expression));
       btn.appendChild(el('span', 'history-result mono', item.result));
-      btn.appendChild(el('span', 'history-time mono', formatHistoryTimestamp(item.timestamp)));
+      btn.appendChild(el('span', 'history-time mono', formatSpacedTimestamp(item.timestamp)));
       btn.addEventListener('click', () => {
         state.calc = reduceCalculator(state.calc, {
           type: 'LOAD_EXPRESSION',
@@ -1012,10 +717,16 @@ function renderHistoryView() {
       li.appendChild(btn);
       list.appendChild(li);
     }
-    main.appendChild(list);
+    content.appendChild(list);
   }
 
-  shell.appendChild(main);
+  const { shell } = createAppShell({
+    appName: 'HISTORY',
+    onBack: () => navigate('calc'),
+    actions: [clearBtn],
+    content,
+    scrollable: true,
+  });
   return shell;
 }
 
@@ -1023,81 +734,7 @@ function renderHistoryView() {
 // About / Settings View (#/about)
 // =====================================================================
 function renderAboutView() {
-  const shell = el('div', 'shell');
-
-  const header = el('header', 'top-header');
-  const left = el('div', 'header-left');
-  const backBtn = el('button', 'icon-btn');
-  backBtn.type = 'button';
-  backBtn.setAttribute('aria-label', 'Back to calculator');
-  backBtn.appendChild(iconBack());
-  backBtn.addEventListener('click', () => navigate('calc'));
-  left.appendChild(backBtn);
-  left.appendChild(buildBrandMark('ABOUT'));
-  header.appendChild(left);
-  shell.appendChild(header);
-
-  const main = el('main', 'page-main');
-
-  // Identity & Release Metadata
-  const identitySec = el('section', 'about-section');
-  identitySec.appendChild(el('h2', 'about-section-label', 'APP'));
-
-  const idRow = el('div', 'about-identity');
-  idRow.appendChild(el('span', 'about-app-title', 'SPACED / CALCULATOR'));
-  const badge = el('span', 'status-badge mono', APP_STATUS_BADGE);
-  badge.setAttribute('aria-label', 'Status Alpha');
-  idRow.appendChild(badge);
-  identitySec.appendChild(idRow);
-
-  const metaRows = el('div', 'meta-rows');
-  const addMeta = (key, valNode) => {
-    const row = el('div', 'meta-row');
-    row.appendChild(el('span', 'meta-key', key));
-    row.appendChild(valNode);
-    metaRows.appendChild(row);
-  };
-
-  addMeta('STATUS', el('span', 'meta-val mono', 'ALPHA'));
-  addMeta('VERSION', el('span', 'meta-val mono', APP_VERSION));
-  addMeta('LAUNCH DATE', el('span', 'meta-val mono', APP_LAUNCH_DATE));
-
-  const sourceLink = el('a', 'meta-link', 'SOURCE');
-  sourceLink.href = SOURCE_URL;
-  sourceLink.target = '_blank';
-  sourceLink.rel = 'noopener noreferrer';
-  addMeta('REPOSITORY', sourceLink);
-
-  identitySec.appendChild(metaRows);
-  main.appendChild(identitySec);
-
-  // Preferences (Theme toggle + PWA install)
-  const prefSec = el('section', 'about-section');
-  prefSec.appendChild(el('h2', 'about-section-label', 'PREFERENCES'));
-
-  const themeRow = el('div', 'theme-toggle-row');
-  themeRow.appendChild(el('span', 'meta-key', 'THEME'));
-
-  const themeMeta = el('div', 'theme-toggle-meta');
-  const isLight = state.theme !== THEME_DARK;
-  const themeStateText = el('span', 'theme-toggle-state mono', isLight ? 'LIGHT' : 'DARK');
-  themeMeta.appendChild(themeStateText);
-
-  const switchBtn = el('button', 'switch');
-  switchBtn.type = 'button';
-  switchBtn.setAttribute('role', 'switch');
-  switchBtn.setAttribute('aria-checked', String(isLight));
-  switchBtn.setAttribute('aria-label', 'Toggle dark or light theme');
-  switchBtn.appendChild(el('span', 'switch-thumb'));
-  switchBtn.addEventListener('click', () => {
-    state.theme = toggleTheme(state.theme);
-    const nextLight = state.theme !== THEME_DARK;
-    themeStateText.textContent = nextLight ? 'LIGHT' : 'DARK';
-    switchBtn.setAttribute('aria-checked', String(nextLight));
-  });
-  themeMeta.appendChild(switchBtn);
-  themeRow.appendChild(themeMeta);
-  prefSec.appendChild(themeRow);
+  const extraPreferences = [];
 
   // History Sync toggle (default OFF, stored in RTDB prefs.json)
   const syncGroup = el('div', 'pref-row-group');
@@ -1129,7 +766,7 @@ function renderAboutView() {
     state.syncPrefBusy = false;
     syncSwitch.disabled = false;
     if (!res.ok) {
-      showToast('No connection');
+      showToast('No connection', { regionEl: toastRegionEl });
     } else if (next) {
       triggerHistorySync();
     }
@@ -1138,7 +775,7 @@ function renderAboutView() {
   syncRow.appendChild(syncMeta);
   syncGroup.appendChild(syncRow);
   syncGroup.appendChild(el('p', 'pref-note', 'Local only when off.'));
-  prefSec.appendChild(syncGroup);
+  extraPreferences.push(syncGroup);
 
   // High Precision computing toggle (default OFF, stored locally)
   const hpGroup = el('div', 'pref-row-group');
@@ -1167,7 +804,7 @@ function renderAboutView() {
   hpRow.appendChild(hpMeta);
   hpGroup.appendChild(hpRow);
   hpGroup.appendChild(el('p', 'pref-note', '40-digit exact math when on.'));
-  prefSec.appendChild(hpGroup);
+  extraPreferences.push(hpGroup);
 
   if (!state.isStandalone && (state.deferredInstallPrompt || state.isIOS)) {
     const installWrap = el('div', 'about-actions');
@@ -1193,44 +830,38 @@ function renderAboutView() {
         el('p', 'ios-guide', 'Tap Share in Safari, then choose Add to Home Screen.')
       );
     }
-    prefSec.appendChild(installWrap);
+    extraPreferences.push(installWrap);
   }
-  main.appendChild(prefSec);
 
-  // Account section
-  const acctSec = el('section', 'about-section');
-  acctSec.appendChild(el('h2', 'about-section-label', 'ACCOUNT'));
-
-  const acctRows = el('div', 'meta-rows');
-  const userRow = el('div', 'meta-row');
-  userRow.appendChild(el('span', 'meta-key', 'USERNAME'));
-  userRow.appendChild(el('span', 'meta-val mono', state.session?.username || '-'));
-  acctRows.appendChild(userRow);
-  acctSec.appendChild(acctRows);
-
-  acctSec.appendChild(el('p', 'about-account-note', 'Do not reuse real passwords.'));
-
-  const logoutBtn = el('button', 'btn btn-outline btn-full', 'LOG OUT');
-  logoutBtn.type = 'button';
-  logoutBtn.addEventListener('click', () => {
-    clearSession();
-    state.session = null;
-    state.syncHistory = writeLocalSyncPref(false);
-    state.syncPrefBusy = false;
-    state.historySyncError = '';
-    state.authMode = 'signin';
-    state.authMessage = '';
-    state.authMessageIsError = false;
-    state.authPasswordDraft = '';
-    state.authShowPassword = false;
-    state.calc = createInitialState('DEG', state.highPrecision);
-    window.location.hash = '#/';
-    render();
+  const content = createAboutContent({
+    appTitle: 'SPACED / CALCULATOR',
+    statusCode: 'He',
+    version: APP_VERSION,
+    launchDate: APP_LAUNCH_DATE,
+    sourceUrl: SOURCE_URL,
+    theme: state.theme,
+    onThemeChange: (nextTheme) => {
+      state.theme = nextTheme;
+    },
+    username: state.session?.username || '',
+    extraPreferences,
+    onLogout: () => {
+      clearSession();
+      state.session = null;
+      state.syncHistory = writeLocalSyncPref(false);
+      state.syncPrefBusy = false;
+      state.historySyncError = '';
+      state.calc = createInitialState('DEG', state.highPrecision);
+      navigate('calc');
+    },
   });
-  acctSec.appendChild(logoutBtn);
-  main.appendChild(acctSec);
 
-  shell.appendChild(main);
+  const { shell } = createAppShell({
+    appName: 'ABOUT',
+    onBack: () => navigate('calc'),
+    content,
+    scrollable: true,
+  });
   return shell;
 }
 
@@ -1263,7 +894,16 @@ function render() {
   lastRenderedRoute = isSignedIn ? state.route : 'auth';
 
   if (!state.session) {
-    appEl.appendChild(renderAuthView());
+    appEl.appendChild(
+      createAuthView({
+        appVersion: APP_VERSION,
+        onAuthenticated: (session) => {
+          state.session = session;
+          navigate('calc');
+          refreshSyncPrefFromRtdb({ syncIfEnabled: true });
+        },
+      })
+    );
     return;
   }
 
@@ -1401,63 +1041,28 @@ function onKeyDown(e) {
 // =====================================================================
 // Boot & PWA Lifecycle
 // =====================================================================
-window.addEventListener('hashchange', () => {
-  const nextRoute = parseRoute();
-  if (nextRoute === state.route) return;
-  state.route = nextRoute;
-  render();
-  if (state.session && nextRoute === 'history') {
-    if (state.syncHistory) {
-      triggerHistorySync({ showErrorNote: true });
-    } else {
-      state.historySyncError = '';
-    }
-  }
-  if (state.session && nextRoute === 'about') {
-    refreshSyncPrefFromRtdb();
-  }
-});
-
+router.start();
 window.addEventListener('keydown', onKeyDown);
 window.addEventListener('resize', updateReadoutFontSize);
 
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  state.deferredInstallPrompt = e;
-  if (state.route === 'about') render();
+watchInstallPrompt({
+  onReady: (prompt) => {
+    state.deferredInstallPrompt = prompt;
+    if (state.route === 'about') render();
+  },
+  onInstalled: () => {
+    state.isStandalone = true;
+    state.deferredInstallPrompt = null;
+    if (state.route === 'about') render();
+  },
 });
 
-window.addEventListener('appinstalled', () => {
-  state.isStandalone = true;
-  state.deferredInstallPrompt = null;
-  if (state.route === 'about') render();
-});
-
-// Register service worker (relative path for GitHub Pages subpath safety).
-if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
-  });
-}
-
-// Always start on the calculator home page when the app opens or reloads.
-if (window.location.hash && window.location.hash !== '#/') {
-  history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/`);
-}
+registerServiceWorker('./sw.js', './');
 
 // Initial render + ~500ms splash exit (skipped when ?autostart=1 for automated checks).
 render();
 appEl.hidden = false;
-
-const skipSplash = new URLSearchParams(window.location.search).get('autostart') === '1';
-if (skipSplash) {
-  splashEl.remove();
-} else {
-  setTimeout(() => {
-    splashEl.classList.add('is-leaving');
-    setTimeout(() => splashEl.remove(), 130);
-  }, SPLASH_DURATION_MS);
-}
+mountSplash({ appName: 'CALCULATOR', duration: SPLASH_DURATION_MS, splashEl });
 
 if (state.session) {
   refreshSyncPrefFromRtdb({ syncIfEnabled: true });

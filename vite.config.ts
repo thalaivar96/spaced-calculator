@@ -10,36 +10,12 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
-      // Preserves pure vanilla HTML/CSS/JS files from public/ without bundling
-      // so both dev server and dist/ remain zero-bundler GitHub Pages ready.
-      {
-        name: 'preserve-vanilla-public-assets',
-        resolveId(source) {
-          if (source === './js/app.js' || source === './styles.css') {
-            return { id: source, external: true };
-          }
-          return null;
-        },
-        closeBundle(error?: Error): void {
-          if (error) return;
-          const distDir = path.resolve(import.meta.dirname, 'dist');
-          const srcHtml = path.resolve(import.meta.dirname, 'index.html');
-          const distHtml = path.resolve(distDir, 'index.html');
-          const distAssets = path.resolve(distDir, 'assets');
-          if (fs.existsSync(srcHtml) && fs.existsSync(distDir)) {
-            fs.copyFileSync(srcHtml, distHtml);
-          }
-          if (fs.existsSync(distAssets)) {
-            fs.rmSync(distAssets, { recursive: true, force: true });
-          }
-        },
-      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
       {
         name: 'copy-unbundled-src-assets',
-        apply: 'build',
+        apply: 'build' as const,
         closeBundle(error?: Error): void {
           if (error) {
             return;
@@ -67,7 +43,7 @@ export default defineConfig(() => {
     server: {
       host: '0.0.0.0',
       port: 3000,
-      allowedHosts: true,
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
