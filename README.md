@@ -3,7 +3,7 @@
 > **Version:** `v1.0.0` · **Status:** `[ He ]` (Alpha — lightweight testable build)  
 > **Repository:** [github.com/thalaivar96/spaced-calculator](https://github.com/thalaivar96/spaced-calculator)
 
-An ultra-lightweight, offline-first scientific calculator built with **pure vanilla HTML, CSS, and JavaScript** — zero runtime frameworks, zero bundler bloat, zero third-party SDKs, and zero telemetry.
+An ultra-lightweight, offline-first scientific calculator built with **pure vanilla HTML, CSS, and JavaScript** powered by [`@spaced/core`](https://github.com/thalaivar96/spaced-core) — zero UI frameworks, zero Firebase SDK bloat, and zero telemetry.
 
 ---
 
@@ -13,28 +13,11 @@ A modern phone calculator should open instantly, do exact math without floating-
 
 **SPACED / CALCULATOR** takes the opposite path:
 
-- **Zero framework overhead** — runs directly on standard browser APIs.
+- **Zero UI framework overhead** — runs on standard DOM APIs and the lightweight [`@spaced/core`](https://github.com/thalaivar96/spaced-core) package.
 - **Zero math libraries** — exact decimal arithmetic powered by native JavaScript `BigInt`.
-- **Zero Firebase SDK** — optional account & history sync uses plain REST calls only.
+- **Zero Firebase SDK** — account authentication and calculation history sync use plain Cloud Firestore REST API v1 calls only (with sync preference toggles in RTDB).
 - **Zero analytics or tracking** — history stays local on your device unless you explicitly toggle sync on.
 - **Installable offline PWA** — works with no connection after the first load.
-
-### Actual Footprint
-
-Measured from the production `dist/` output (18 files):
-
-| Metric | SPACED / CALCULATOR | Typical ~11 MB Calculator | Difference |
-| --- | ---: | ---: | ---: |
-| **Uncompressed (raw)** | **160.8 KB** | ~11,264 KB | **~70× smaller** |
-| **Transfer (gzipped)** | **41.4 KB** | ~11,264 KB | **~270× smaller** |
-
-Main files inside `dist/`:
-
-- `js/app.js` — `48.0 KB` raw / `11.7 KB` gz
-- `js/math.js` — `46.3 KB` raw / `10.5 KB` gz
-- `styles.css` — `30.8 KB` raw / `5.9 KB` gz
-- `js/history.js` — `7.7 KB` raw / `2.1 KB` gz
-- Remaining auth, crypto, format, icons, manifest, HTML & service worker — `< 28 KB` raw combined
 
 ---
 
@@ -53,7 +36,7 @@ Main files inside `dist/`:
   - Subtle `HP` indicator badge next to `DEG`/`RAD` and clean multi-line wrapping with no clipped digits or scrollbars
   - *Note: Trigonometric and logarithmic functions (`sin`, `cos`, `tan`, `ln`, `log`) continue to use standard bounded floating-point precision.*
 - **History & full recall** — Keeps up to 50 calculations with date/time stamps (`DD/MM/YYYY · h:mm AM/PM`). Tap any entry to recall the exact expression, atom structure, and angle mode.
-- **Privacy-first accounts & optional sync** — Username/password hashing runs client-side with Web Crypto **PBKDF2-HMAC-SHA256** (`100,000` iterations, `16`-byte random salt, constant-time comparison). Cloud history sync via Firebase Realtime Database REST is **OFF by default**.
+- **Privacy-first Firestore REST accounts & optional sync** — Authentication uses `@spaced/core/auth` against Cloud Firestore REST API v1 (`/accounts/{username}`) with client-side Web Crypto **PBKDF2-HMAC-SHA256** (`100,000` iterations, `16`-byte random salt, constant-time comparison). Optional history sync stores minimal expression atoms at `/accounts/{username}/calculator/history` in Firestore and is **OFF by default** (preference toggled via RTDB).
 - **Pure monochrome UI** — Dark theme by default with a Light toggle, `Space Mono` with `tabular-nums`, zero gradients, zero drop shadows, and zero emojis. Mobile portrait, mobile landscape, and desktop all fit cleanly inside `100dvh` with internal scrollbars for History and Settings.
 
 ---
@@ -76,25 +59,22 @@ Main files inside `dist/`:
 ## Project Structure
 
 ```text
-index.html           # App shell (relative ./ paths for GitHub Pages)
+index.html                  # App shell (relative ./ paths for GitHub Pages)
+src/
+  main.js                   # App entry, calculator UI, router & shortcuts via @spaced/core
+  styles.css                # Imports @spaced/core/css + calculator & history styles
+  math.js                   # BigInt decimal engine, parser, scientific & HP modes
+  history.js                # Normalization, 50-item cap, Firestore REST sync & RTDB prefs
 public/
-  styles.css         # Monochrome design tokens, responsive layout & transitions
-  manifest.json      # PWA manifest
-  sw.js              # Offline cache-first service worker
-  icon*.png / .svg   # App icons
-  js/
-    app.js           # Hash router (#/, #/history, #/about), UI & keyboard wiring
-    math.js          # BigInt decimal engine, parser, scientific & HP modes
-    history.js       # Normalization, 50-item cap, local/REST sync
-    auth.js          # REST auth against Realtime Database
-    crypto.js        # Web Crypto PBKDF2-HMAC-SHA256 & constant-time compare
-    format.js        # Date/time formatting & input validation
-    icons.js         # Minimal inline SVG icon helpers
-    theme.js         # Dark/Light theme persistence
+  manifest.json             # PWA manifest
+  sw.js                     # Offline cache-first service worker
+  icon*.png / .svg          # App icons
+firestore.extension.rules   # Calculator subcollection rules merged with @spaced/core base rules
+firestore.rules             # Generated via `npm run compose-rules`
 tests/
-  spaced.test.mjs    # Node built-in test runner suite
+  spaced.test.mjs           # Node built-in test runner suite
 .github/workflows/
-  deploy.yml         # Test, build, and deploy to GitHub Pages
+  deploy.yml                # Test, build, and deploy to GitHub Pages
 ```
 
 ---
@@ -102,11 +82,14 @@ tests/
 ## Running Locally
 
 ```bash
-# Install dev tooling
+# Install dependencies (including @spaced/core)
 npm install
 
 # Run unit tests (Node built-in test runner)
 node --test tests/spaced.test.mjs
+
+# Compose Firestore rules from @spaced/core + firestore.extension.rules
+npm run compose-rules
 
 # Start dev server on port 3000
 npm run dev
@@ -115,7 +98,7 @@ npm run dev
 npm run build
 ```
 
-Because the runtime code lives in `public/` using relative `./` paths and hash routing (`#/`, `#/history`, `#/about`), `dist/` can be served directly from **GitHub Pages** or any static host with no server required. Pushing to `main` triggers `.github/workflows/deploy.yml` to test, build, and publish automatically.
+Vite bundles `src/` using `base: './'` with hash routing (`#/`, `#/history`, `#/about`), so `dist/` can be served directly from **GitHub Pages** or any static host with no server required. Pushing to `main` triggers `.github/workflows/deploy.yml` to test, build, and publish automatically.
 
 ---
 
