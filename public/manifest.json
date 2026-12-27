@@ -1,7 +1,7 @@
 {
   "id": "./",
   "name": "SPACED / CALCULATOR",
-  "short_name": "CALCULATOR",
+  "short_name": "Calculator",
   "description": "Pure monochrome calculator utility with exact decimal arithmetic, history sync, and offline support.",
   "start_url": "./",
   "scope": "./",
