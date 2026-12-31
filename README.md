@@ -64,7 +64,8 @@ src/
   main.js                   # App entry, calculator UI, router & shortcuts via @spaced/core
   styles.css                # Imports @spaced/core/css + calculator & history styles
   math.js                   # BigInt decimal engine, parser, scientific & HP modes
-  history.js                # Normalization, 50-item cap, Firestore REST sync & RTDB prefs
+  storage.js                  # Zero-dep IndexedDB adapter (history + prefs + migration)
+  history.js                  # Normalization, 50-item cap, Firestore REST sync & RTDB prefs
 public/
   manifest.json             # PWA manifest
   sw.js                     # Offline cache-first service worker

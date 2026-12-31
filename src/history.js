@@ -1,14 +1,23 @@
-// Offline-tolerant calculation history cache + minimal Firestore REST sync (last 50 items).
+// Offline-tolerant calculation history cache (IndexedDB) + minimal Firestore REST sync (last 50 items).
 // Firestore stores only { items: [{ id, rawAtoms, angleMode, timestamp }], updatedAt } — no redundant username or results.
-// Derived expression/result/rawResult are recalculated locally in standard 12-digit precision and cached in localStorage.
-// Sync preference (historySync ON/OFF) intentionally remains on Firebase Realtime Database.
+// Derived expression/result/rawResult are recalculated locally in standard 12-digit precision and stored in IndexedDB.
+// Sync preference (historySync ON/OFF) intentionally remains on Firebase Realtime Database and cached locally in IndexedDB.
 import { FIRESTORE_BASE_URL } from '@spaced/core/auth/client';
 import { isValidUsername, normalizeUsername } from '@spaced/core/auth/validation';
 import { evaluateAtoms, formatDisplayNumber, formatExpressionAtoms } from './math.js';
+import {
+  LEGACY_HIGH_PRECISION_KEY,
+  LEGACY_HISTORY_KEY,
+  LEGACY_SYNC_PREF_KEY,
+  PREF_HIGH_PRECISION,
+  PREF_SYNC_HISTORY,
+  createCalculatorStorage,
+} from './storage.js';
 
 export const RTDB_BASE_URL = 'https://spaced-2027-default-rtdb.asia-southeast1.firebasedatabase.app';
-export const HISTORY_STORAGE_KEY = 'spaced:calculator:history';
-export const SYNC_PREF_STORAGE_KEY = 'spaced:calculator:syncHistory';
+export const HISTORY_STORAGE_KEY = LEGACY_HISTORY_KEY;
+export const SYNC_PREF_STORAGE_KEY = LEGACY_SYNC_PREF_KEY;
+export const HIGH_PRECISION_STORAGE_KEY = LEGACY_HIGH_PRECISION_KEY;
 export const MAX_HISTORY_ITEMS = 50;
 
 const REQUEST_TIMEOUT_MS = 8000;
@@ -26,24 +35,6 @@ export function parseSyncPref(raw) {
     return raw.historySync;
   }
   return false;
-}
-
-export function readLocalSyncPref() {
-  try {
-    return localStorage.getItem(SYNC_PREF_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-export function writeLocalSyncPref(enabled) {
-  const next = Boolean(enabled);
-  try {
-    localStorage.setItem(SYNC_PREF_STORAGE_KEY, next ? 'true' : 'false');
-  } catch {
-    // Ignore storage quota issues.
-  }
-  return next;
 }
 
 /**
@@ -122,34 +113,36 @@ export function mergeHistoryLists(localList, remoteList) {
   return normalizeHistoryList([...localList, ...remoteList]);
 }
 
-export function readLocalHistory() {
-  try {
-    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    const hydrated = normalizeHistoryList(parsed);
-    const serialized = JSON.stringify(hydrated);
-    if (serialized !== raw) {
-      try {
-        localStorage.setItem(HISTORY_STORAGE_KEY, serialized);
-      } catch {
-        // Ignore storage quota issues.
-      }
-    }
-    return hydrated;
-  } catch {
-    return [];
-  }
+export const calculatorStorage = createCalculatorStorage({
+  normalizeHistory: normalizeHistoryList,
+});
+
+export function hydrateStorage() {
+  return calculatorStorage.hydrate();
 }
 
-export function writeLocalHistory(items) {
-  const normalized = normalizeHistoryList(items);
-  try {
-    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(normalized));
-  } catch {
-    // Ignore storage quota issues.
-  }
-  return normalized;
+export function readStoredHistory() {
+  return calculatorStorage.readHistory();
+}
+
+export function writeStoredHistory(items) {
+  return calculatorStorage.writeHistory(items);
+}
+
+export function readStoredSyncPref() {
+  return calculatorStorage.readPref(PREF_SYNC_HISTORY, false);
+}
+
+export function writeStoredSyncPref(enabled) {
+  return calculatorStorage.writePref(PREF_SYNC_HISTORY, enabled);
+}
+
+export function readStoredHighPrecision() {
+  return calculatorStorage.readPref(PREF_HIGH_PRECISION, false);
+}
+
+export function writeStoredHighPrecision(enabled) {
+  return calculatorStorage.writePref(PREF_HIGH_PRECISION, enabled);
 }
 
 export function createHistoryEntry({ rawAtoms, angleMode, expression, result, rawResult }) {
@@ -277,21 +270,28 @@ async function fetchWithTimeout(url, options = {}, fetchImpl = fetch) {
  * Read historySync preference from RTDB `/data/{username}/calculator/prefs.json`.
  * Defaults to false (OFF) when unset.
  */
-export async function fetchSyncPrefFromRtdb(username, { fetchImpl = fetch } = {}) {
+export async function fetchSyncPrefFromRtdb(
+  username,
+  {
+    fetchImpl = fetch,
+    fallbackEnabled = false,
+    persistPref = writeStoredSyncPref,
+  } = {}
+) {
   const normalizedUser = normalizeUsername(username);
   if (!isValidUsername(normalizedUser)) {
-    return { ok: false, enabled: readLocalSyncPref(), error: 'Invalid username' };
+    return { ok: false, enabled: Boolean(fallbackEnabled), error: 'Invalid username' };
   }
 
   try {
     const res = await fetchWithTimeout(prefsUrl(normalizedUser), { method: 'GET' }, fetchImpl);
-    if (!res.ok) return { ok: false, enabled: readLocalSyncPref(), error: 'No connection' };
+    if (!res.ok) return { ok: false, enabled: Boolean(fallbackEnabled), error: 'No connection' };
     const remoteRaw = await res.json();
     const enabled = parseSyncPref(remoteRaw);
-    writeLocalSyncPref(enabled);
+    await persistPref(enabled);
     return { ok: true, enabled };
   } catch {
-    return { ok: false, enabled: readLocalSyncPref(), error: 'No connection' };
+    return { ok: false, enabled: Boolean(fallbackEnabled), error: 'No connection' };
   }
 }
 
@@ -362,7 +362,11 @@ export async function pushHistoryToFirestore(
 export async function syncHistoryFromFirestore(
   username,
   localItems,
-  { baseUrl = FIRESTORE_BASE_URL, fetchImpl = fetch } = {}
+  {
+    baseUrl = FIRESTORE_BASE_URL,
+    fetchImpl = fetch,
+    persistHistory = writeStoredHistory,
+  } = {}
 ) {
   const normalizedUser = normalizeUsername(username);
   if (!isValidUsername(normalizedUser)) {
@@ -390,7 +394,7 @@ export async function syncHistoryFromFirestore(
     }
 
     const merged = mergeHistoryLists(localItems, remoteItems);
-    writeLocalHistory(merged);
+    await persistHistory(merged);
     if (merged.length > remoteItems.length) {
       await pushHistoryToFirestore(normalizedUser, merged, { baseUrl, fetchImpl });
     }

@@ -17,13 +17,14 @@ import { showToast } from '@spaced/core/toast';
 import {
   createHistoryEntry,
   fetchSyncPrefFromRtdb,
+  hydrateStorage,
+  normalizeHistoryList,
   pushHistoryToFirestore,
   pushSyncPrefToRtdb,
-  readLocalHistory,
-  readLocalSyncPref,
   syncHistoryFromFirestore,
-  writeLocalHistory,
-  writeLocalSyncPref,
+  writeStoredHighPrecision,
+  writeStoredHistory,
+  writeStoredSyncPref,
 } from './history.js';
 import {
   buildExpressionSegments,
@@ -38,25 +39,6 @@ const APP_VERSION = 'v1.0.0';
 const APP_LAUNCH_DATE = '25/12/2026';
 const SOURCE_URL = 'https://github.com/thalaivar96/spaced-calculator';
 const SPLASH_DURATION_MS = 500;
-const HIGH_PRECISION_STORAGE_KEY = 'spaced:calculator:highPrecision';
-
-function readLocalHighPrecision() {
-  try {
-    return localStorage.getItem(HIGH_PRECISION_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-function writeLocalHighPrecision(enabled) {
-  const next = Boolean(enabled);
-  try {
-    localStorage.setItem(HIGH_PRECISION_STORAGE_KEY, next ? 'true' : 'false');
-  } catch {
-    // Ignore storage quota issues.
-  }
-  return next;
-}
 
 const appEl = document.getElementById('app');
 const splashEl = document.getElementById('splash');
@@ -67,10 +49,10 @@ const state = {
   theme: applyTheme(readTheme()),
   session: readSession(),
   route: 'calc',
-  highPrecision: readLocalHighPrecision(),
-  calc: createInitialState('DEG', readLocalHighPrecision()),
-  history: readLocalHistory(),
-  syncHistory: readLocalSyncPref(),
+  highPrecision: false,
+  calc: createInitialState('DEG', false),
+  history: [],
+  syncHistory: false,
   syncPrefBusy: false,
   historySyncError: '',
   sciOpen: false,
@@ -80,6 +62,45 @@ const state = {
   isIOS: detectIOS(),
   showIOSGuide: false,
 };
+
+// Hydration guards so actions taken before IndexedDB opens are never clobbered.
+let storageHydrated = false;
+let historyDirty = false;
+let historyClearedBeforeHydration = false;
+let syncPrefDirty = false;
+let hpDirty = false;
+let hydrationPromise = null;
+
+function setHistoryState(items, { isClear = false } = {}) {
+  const normalized = normalizeHistoryList(items);
+  state.history = normalized;
+  if (!storageHydrated) {
+    historyDirty = true;
+    if (isClear) historyClearedBeforeHydration = true;
+  }
+  writeStoredHistory(normalized).catch(() => {});
+  return normalized;
+}
+
+function setSyncPrefState(enabled) {
+  const next = Boolean(enabled);
+  state.syncHistory = next;
+  if (!storageHydrated) {
+    syncPrefDirty = true;
+  }
+  writeStoredSyncPref(next).catch(() => {});
+  return next;
+}
+
+function setHighPrecisionState(enabled) {
+  const next = Boolean(enabled);
+  state.highPrecision = next;
+  if (!storageHydrated) {
+    hpDirty = true;
+  }
+  writeStoredHighPrecision(next).catch(() => {});
+  return next;
+}
 
 let undoSnapshot = null;
 let readoutResizeObserver = null;
@@ -328,6 +349,7 @@ function updateSciButtonsDOM() {
 function updateCalcDisplayDOM() {
   if (!displayReadoutRef || !displayExprRef) return;
 
+  const prevScrollLeft = displayExprRef.scrollLeft;
   renderExpressionTokensDOM();
   displayExprRef.classList.toggle('is-evaluated', state.calc.evaluated);
 
@@ -363,10 +385,11 @@ function updateCalcDisplayDOM() {
   updateSciButtonsDOM();
   updateReadoutFontSize();
 
-  // Keep cursor visible on single-line horizontal scroll.
+  // Keep cursor visible on single-line horizontal scroll without losing user pan offset.
   if (state.calc.evaluated || state.calc.cursor >= (state.calc.atoms?.length || 0)) {
     displayExprRef.scrollLeft = displayExprRef.scrollWidth;
   } else {
+    displayExprRef.scrollLeft = prevScrollLeft;
     const caret = displayExprRef.querySelector('.expr-caret');
     if (caret && typeof caret.scrollIntoView === 'function') {
       caret.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -380,7 +403,7 @@ function dispatchCalc(action) {
 
   if (next.historyEntry) {
     const item = createHistoryEntry(next.historyEntry);
-    state.history = writeLocalHistory([item, ...state.history]);
+    setHistoryState([item, ...state.history]);
     if (state.session && state.syncHistory) {
       pushHistoryToFirestore(state.session.username, state.history).catch(() => {});
     }
@@ -457,7 +480,72 @@ function renderCalcView() {
   const expr = el('div', 'display-expression mono');
   expr.setAttribute('data-testid', 'calc-expression');
   expr.setAttribute('aria-label', 'Expression');
+
+  let dragState = null;
+  let suppressNextExprClick = false;
+
+  expr.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if (expr.scrollWidth <= expr.clientWidth) return;
+    dragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startScrollLeft: expr.scrollLeft,
+      dragged: false,
+    };
+  });
+
+  expr.addEventListener('pointermove', (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const dx = e.clientX - dragState.startX;
+    if (!dragState.dragged && Math.abs(dx) > 4) {
+      dragState.dragged = true;
+      expr.classList.add('is-dragging');
+      if (typeof expr.setPointerCapture === 'function') {
+        try {
+          expr.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture failures if pointer was already released.
+        }
+      }
+    }
+    if (dragState.dragged) {
+      expr.scrollLeft = dragState.startScrollLeft - dx;
+    }
+  });
+
+  const endMouseDrag = (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const didDrag = dragState.dragged;
+    dragState = null;
+    expr.classList.remove('is-dragging');
+    if (didDrag) {
+      suppressNextExprClick = true;
+      setTimeout(() => {
+        suppressNextExprClick = false;
+      }, 0);
+    }
+  };
+
+  expr.addEventListener('pointerup', endMouseDrag);
+  expr.addEventListener('pointercancel', endMouseDrag);
+  expr.addEventListener(
+    'wheel',
+    (e) => {
+      if (expr.scrollWidth <= expr.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        expr.scrollLeft += e.deltaY;
+      }
+    },
+    { passive: false }
+  );
+
   expr.addEventListener('click', (e) => {
+    if (suppressNextExprClick) {
+      suppressNextExprClick = false;
+      return;
+    }
     if (state.calc.atoms.length === 0) return;
     const pos = resolveCursorFromClick(e);
     dispatchCalc({ type: 'SET_CURSOR', cursor: pos });
@@ -629,7 +717,11 @@ function renderCalcView() {
 // =====================================================================
 async function refreshSyncPrefFromRtdb({ syncIfEnabled = false } = {}) {
   if (!state.session) return;
-  const result = await fetchSyncPrefFromRtdb(state.session.username);
+  if (hydrationPromise) await hydrationPromise;
+  if (!state.session) return;
+  const result = await fetchSyncPrefFromRtdb(state.session.username, {
+    fallbackEnabled: state.syncHistory,
+  });
   if (result.ok) {
     const changed = state.syncHistory !== result.enabled;
     state.syncHistory = result.enabled;
@@ -646,6 +738,11 @@ async function refreshSyncPrefFromRtdb({ syncIfEnabled = false } = {}) {
 }
 
 async function triggerHistorySync({ showErrorNote = false } = {}) {
+  if (!state.session) {
+    state.historySyncError = '';
+    return;
+  }
+  if (hydrationPromise) await hydrationPromise;
   if (!state.session || !state.syncHistory) {
     state.historySyncError = '';
     return;
@@ -665,7 +762,7 @@ function renderHistoryView() {
   clearBtn.addEventListener('click', () => {
     if (state.history.length === 0) return;
     undoSnapshot = [...state.history];
-    state.history = writeLocalHistory([]);
+    setHistoryState([], { isClear: true });
     if (state.session && state.syncHistory) {
       pushHistoryToFirestore(state.session.username, []).catch(() => {});
     }
@@ -678,7 +775,7 @@ function renderHistoryView() {
         if (!undoSnapshot) return;
         const restored = undoSnapshot;
         undoSnapshot = null;
-        state.history = writeLocalHistory(restored);
+        setHistoryState(restored);
         if (state.session && state.syncHistory) {
           pushHistoryToFirestore(state.session.username, state.history).catch(() => {});
         }
@@ -755,7 +852,7 @@ function renderAboutView() {
   syncSwitch.addEventListener('click', async () => {
     if (state.syncPrefBusy || !state.session) return;
     const next = !state.syncHistory;
-    state.syncHistory = writeLocalSyncPref(next);
+    setSyncPrefState(next);
     state.syncPrefBusy = true;
     if (!next) state.historySyncError = '';
     syncStateText.textContent = next ? 'ON' : 'OFF';
@@ -794,8 +891,7 @@ function renderAboutView() {
   hpSwitch.setAttribute('aria-label', 'Toggle high precision computing');
   hpSwitch.appendChild(el('span', 'switch-thumb'));
   hpSwitch.addEventListener('click', () => {
-    const next = writeLocalHighPrecision(!state.highPrecision);
-    state.highPrecision = next;
+    const next = setHighPrecisionState(!state.highPrecision);
     state.calc = reduceCalculator(state.calc, { type: 'SET_HIGH_PRECISION', enabled: next });
     hpStateText.textContent = next ? 'ON' : 'OFF';
     hpSwitch.setAttribute('aria-checked', String(next));
@@ -848,7 +944,7 @@ function renderAboutView() {
     onLogout: () => {
       clearSession();
       state.session = null;
-      state.syncHistory = writeLocalSyncPref(false);
+      setSyncPrefState(false);
       state.syncPrefBusy = false;
       state.historySyncError = '';
       state.calc = createInitialState('DEG', state.highPrecision);
@@ -1063,6 +1159,63 @@ registerServiceWorker('./sw.js', './');
 render();
 appEl.hidden = false;
 mountSplash({ appName: 'CALCULATOR', duration: SPLASH_DURATION_MS, splashEl });
+
+// Hydrate IndexedDB asynchronously (with safe one-time migration from legacy localStorage keys).
+hydrationPromise = hydrateStorage()
+  .then((hydrated) => {
+    storageHydrated = true;
+    let shouldRender = false;
+
+    if (historyClearedBeforeHydration) {
+      writeStoredHistory(state.history).catch(() => {});
+    } else if (historyDirty) {
+      const merged = normalizeHistoryList([...state.history, ...hydrated.history]);
+      if (merged.length !== state.history.length && state.route === 'history') {
+        shouldRender = true;
+      }
+      state.history = merged;
+      writeStoredHistory(merged).catch(() => {});
+    } else {
+      const changed =
+        hydrated.history.length !== state.history.length ||
+        hydrated.history.some((item, idx) => item.id !== state.history[idx]?.id);
+      state.history = hydrated.history;
+      if (changed && state.route === 'history') shouldRender = true;
+    }
+
+    if (syncPrefDirty) {
+      writeStoredSyncPref(state.syncHistory).catch(() => {});
+    } else if (state.syncHistory !== hydrated.syncHistory) {
+      state.syncHistory = hydrated.syncHistory;
+      if (state.route === 'about' || state.route === 'history') shouldRender = true;
+    }
+
+    if (hpDirty) {
+      writeStoredHighPrecision(state.highPrecision).catch(() => {});
+    } else if (state.highPrecision !== hydrated.highPrecision) {
+      state.highPrecision = hydrated.highPrecision;
+      state.calc = reduceCalculator(state.calc, {
+        type: 'SET_HIGH_PRECISION',
+        enabled: hydrated.highPrecision,
+      });
+      if (state.route === 'about' || state.route === 'calc') shouldRender = true;
+    }
+
+    if (shouldRender && state.session) {
+      render();
+    }
+    return hydrated;
+  })
+  .catch(() => {
+    storageHydrated = true;
+    return {
+      ok: false,
+      migrated: false,
+      history: state.history,
+      syncHistory: state.syncHistory,
+      highPrecision: state.highPrecision,
+    };
+  });
 
 if (state.session) {
   refreshSyncPrefFromRtdb({ syncIfEnabled: true });

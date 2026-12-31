@@ -46,6 +46,16 @@ import {
   syncHistoryFromFirestore,
 } from '../src/history.js';
 import {
+  HISTORY_STORE,
+  LEGACY_HIGH_PRECISION_KEY,
+  LEGACY_HISTORY_KEY,
+  LEGACY_SYNC_PREF_KEY,
+  PREFS_STORE,
+  PREF_HIGH_PRECISION,
+  PREF_SYNC_HISTORY,
+  createCalculatorStorage,
+} from '../src/storage.js';
+import {
   FIRESTORE_BASE_URL,
   decodeAccountDocument,
   encodeAccountFields,
@@ -763,17 +773,313 @@ test('Firestore REST history stores only minimal fields, recalculates locally in
   assert.equal(synced2.items[0].id, 'h-1');
   assert.equal(synced2.items[0].result, '0.5');
 
-  // Verify preferences remain strictly on RTDB
+  // Verify preferences remain strictly on RTDB and persist via async callback
   const prefUrls = [];
+  const persistedPrefs = [];
   const mockRtdbFetch = async (url) => {
     prefUrls.push(url);
     return { ok: true, status: 200, json: async () => ({ historySync: true }) };
   };
-  const prefGet = await fetchSyncPrefFromRtdb('alice_1', { fetchImpl: mockRtdbFetch });
+  const prefGet = await fetchSyncPrefFromRtdb('alice_1', {
+    fetchImpl: mockRtdbFetch,
+    persistPref: async (enabled) => {
+      persistedPrefs.push(enabled);
+    },
+  });
   const prefPut = await pushSyncPrefToRtdb('alice_1', true, { fetchImpl: mockRtdbFetch });
   assert.equal(prefGet.ok, true);
   assert.equal(prefGet.enabled, true);
+  assert.deepEqual(persistedPrefs, [true]);
   assert.equal(prefPut.ok, true);
   assert.ok(prefUrls.every((u) => u.includes('firebasedatabase.app') && u.endsWith('/calculator/prefs.json')));
 });
+
+function createFakeStorage(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    getItem(key) {
+      return data.has(key) ? data.get(key) : null;
+    },
+    setItem(key, value) {
+      data.set(key, String(value));
+    },
+    removeItem(key) {
+      data.delete(key);
+    },
+  };
+}
+
+function createFakeIndexedDB({ failWrite = false } = {}) {
+  const stores = new Map();
+  let failWrites = failWrite;
+
+  function makeRequest(executor) {
+    const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+    queueMicrotask(() => {
+      try {
+        req.result = executor();
+        req.onsuccess?.({ target: req });
+      } catch (err) {
+        req.error = err;
+        req.onerror?.({ target: req });
+      }
+    });
+    return req;
+  }
+
+  const fakeDb = {
+    objectStoreNames: {
+      contains: (name) => stores.has(name),
+    },
+    createObjectStore(name, { keyPath } = {}) {
+      const store = { keyPath, records: new Map() };
+      stores.set(name, store);
+      return store;
+    },
+    transaction(names, mode = 'readonly') {
+      const txNames = Array.isArray(names) ? names : [names];
+      const snapshot = new Map();
+      if (mode === 'readwrite') {
+        for (const n of txNames) {
+          snapshot.set(n, new Map(stores.get(n)?.records || []));
+        }
+      }
+      let pending = 0;
+      let aborted = false;
+      let committed = false;
+
+      const tx = {
+        error: null,
+        oncomplete: null,
+        onerror: null,
+        onabort: null,
+        objectStore(name) {
+          const store = stores.get(name);
+          if (!store) throw new Error(`Missing store: ${name}`);
+          const finishOp = () => {
+            pending -= 1;
+            if (pending === 0 && !committed) {
+              committed = true;
+              queueMicrotask(() => {
+                if (aborted) {
+                  for (const [n, snap] of snapshot.entries()) {
+                    stores.get(n).records = snap;
+                  }
+                  tx.error = new Error('Simulated IndexedDB write abort');
+                  tx.onabort?.({ target: tx });
+                } else {
+                  tx.oncomplete?.({ target: tx });
+                }
+              });
+            }
+          };
+          return {
+            getAll() {
+              pending += 1;
+              return makeRequest(() => {
+                const res = Array.from(store.records.values());
+                finishOp();
+                return res;
+              });
+            },
+            get(key) {
+              pending += 1;
+              return makeRequest(() => {
+                const res = store.records.get(key);
+                finishOp();
+                return res;
+              });
+            },
+            clear() {
+              pending += 1;
+              return makeRequest(() => {
+                if (mode === 'readwrite' && failWrites) {
+                  aborted = true;
+                } else {
+                  store.records.clear();
+                }
+                finishOp();
+              });
+            },
+            put(value) {
+              pending += 1;
+              return makeRequest(() => {
+                if (mode === 'readwrite' && failWrites) {
+                  aborted = true;
+                } else {
+                  store.records.set(value[store.keyPath], value);
+                }
+                finishOp();
+                return value[store.keyPath];
+              });
+            },
+          };
+        },
+      };
+      return tx;
+    },
+    close() {},
+  };
+
+  return {
+    stores,
+    setFailWrites(next) {
+      failWrites = Boolean(next);
+    },
+    open() {
+      const req = {
+        result: fakeDb,
+        error: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+        onblocked: null,
+      };
+      queueMicrotask(() => {
+        if (!stores.has(HISTORY_STORE) || !stores.has(PREFS_STORE)) {
+          req.onupgradeneeded?.({ target: req });
+        }
+        req.onsuccess?.({ target: req });
+      });
+      return req;
+    },
+  };
+}
+
+test('IndexedDB storage migrates history and prefs once, enforces 50-item cap, and removes legacy localStorage keys after commit', async () => {
+  const legacyItems = Array.from({ length: 60 }, (_, i) => ({
+    id: `legacy-${i}`,
+    rawAtoms: [...String(i), '+', '2'],
+    angleMode: 'DEG',
+    timestamp: new Date(2026, 11, 27, 10, i, 0).toISOString(),
+  }));
+
+  const fakeStorage = createFakeStorage({
+    [LEGACY_HISTORY_KEY]: JSON.stringify(legacyItems),
+    [LEGACY_SYNC_PREF_KEY]: 'true',
+    [LEGACY_HIGH_PRECISION_KEY]: 'true',
+    'spaced:session': '{"username":"demo"}',
+    'spaced:theme': 'dark',
+  });
+  const fakeIdb = createFakeIndexedDB();
+
+  const repo = createCalculatorStorage({
+    indexedDBImpl: fakeIdb,
+    storageImpl: fakeStorage,
+    normalizeHistory: normalizeHistoryList,
+  });
+
+  const hydrated = await repo.hydrate();
+  assert.equal(hydrated.ok, true);
+  assert.equal(hydrated.migrated, true);
+  assert.equal(hydrated.history.length, MAX_HISTORY_ITEMS);
+  assert.equal(hydrated.history[0].id, 'legacy-59');
+  assert.equal(hydrated.syncHistory, true);
+  assert.equal(hydrated.highPrecision, true);
+
+  // Legacy calculator keys removed strictly after commit; global SPACED keys untouched
+  assert.equal(fakeStorage.getItem(LEGACY_HISTORY_KEY), null);
+  assert.equal(fakeStorage.getItem(LEGACY_SYNC_PREF_KEY), null);
+  assert.equal(fakeStorage.getItem(LEGACY_HIGH_PRECISION_KEY), null);
+  assert.equal(fakeStorage.getItem('spaced:session'), '{"username":"demo"}');
+  assert.equal(fakeStorage.getItem('spaced:theme'), 'dark');
+
+  // Verify persistence directly inside IndexedDB on a fresh repo instance
+  await repo.writePref(PREF_SYNC_HISTORY, false);
+  await repo.writePref(PREF_HIGH_PRECISION, true);
+  const newest = {
+    id: 'new-1',
+    rawAtoms: ['9', '×', '9'],
+    angleMode: 'DEG',
+    timestamp: '2026-12-27T12:00:00.000Z',
+  };
+  await repo.writeHistory([newest, ...hydrated.history]);
+
+  const repo2 = createCalculatorStorage({
+    indexedDBImpl: fakeIdb,
+    storageImpl: fakeStorage,
+    normalizeHistory: normalizeHistoryList,
+  });
+  const hydrated2 = await repo2.hydrate();
+  assert.equal(hydrated2.migrated, false);
+  assert.equal(hydrated2.history.length, MAX_HISTORY_ITEMS);
+  assert.equal(hydrated2.history[0].id, 'new-1');
+  assert.equal(hydrated2.history[0].result, '81');
+  assert.equal(hydrated2.syncHistory, false);
+  assert.equal(hydrated2.highPrecision, true);
+});
+
+test('IndexedDB migration preserves legacy localStorage keys if write transaction aborts and falls back gracefully when unavailable', async () => {
+  const legacyItems = [
+    {
+      id: 'keep-me',
+      rawAtoms: ['4', '+', '5'],
+      angleMode: 'DEG',
+      timestamp: '2026-12-27T11:00:00.000Z',
+    },
+  ];
+  const fakeStorage = createFakeStorage({
+    [LEGACY_HISTORY_KEY]: JSON.stringify(legacyItems),
+    [LEGACY_SYNC_PREF_KEY]: 'true',
+    [LEGACY_HIGH_PRECISION_KEY]: 'false',
+  });
+  const failingIdb = createFakeIndexedDB({ failWrite: true });
+
+  const failRepo = createCalculatorStorage({
+    indexedDBImpl: failingIdb,
+    storageImpl: fakeStorage,
+    normalizeHistory: normalizeHistoryList,
+  });
+  const failRes = await failRepo.hydrate();
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.migrated, false);
+  assert.equal(failRes.history.length, 1);
+  assert.equal(failRes.history[0].result, '9');
+  // Legacy keys must NOT be deleted when IndexedDB transaction aborts
+  assert.ok(fakeStorage.getItem(LEGACY_HISTORY_KEY));
+  assert.equal(fakeStorage.getItem(LEGACY_SYNC_PREF_KEY), 'true');
+  assert.equal(fakeStorage.getItem(LEGACY_HIGH_PRECISION_KEY), 'false');
+
+  // Graceful fallback when IndexedDB is unavailable
+  const noIdbRepo = createCalculatorStorage({
+    indexedDBImpl: null,
+    storageImpl: fakeStorage,
+    normalizeHistory: normalizeHistoryList,
+  });
+  const fallbackRes = await noIdbRepo.hydrate();
+  assert.equal(fallbackRes.ok, false);
+  assert.equal(fallbackRes.history.length, 1);
+  assert.equal(fallbackRes.syncHistory, true);
+  assert.equal(fallbackRes.highPrecision, false);
+});
+
+test('Firestore history sync persists merged entries through async persistHistory callback', async () => {
+  const persistedSnapshots = [];
+  const sample = [
+    {
+      id: 'sync-1',
+      rawAtoms: ['2', '+', '3'],
+      angleMode: 'DEG',
+      timestamp: '2026-12-27T11:30:00.000Z',
+    },
+  ];
+  const mockFs = async (url, options = {}) => {
+    if ((options.method || 'GET') === 'GET') {
+      return { ok: false, status: 404, json: async () => ({}) };
+    }
+    return { ok: true, status: 200, json: async () => JSON.parse(options.body) };
+  };
+
+  const res = await syncHistoryFromFirestore('alice_1', sample, {
+    fetchImpl: mockFs,
+    persistHistory: async (items) => {
+      persistedSnapshots.push(items);
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(persistedSnapshots.length, 1);
+  assert.equal(persistedSnapshots[0][0].result, '5');
+});
+
 
