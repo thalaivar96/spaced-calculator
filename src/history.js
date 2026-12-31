@@ -10,6 +10,7 @@ import {
   LEGACY_HISTORY_KEY,
   LEGACY_SYNC_PREF_KEY,
   PREF_HIGH_PRECISION,
+  PREF_INFINITY_APP,
   PREF_SYNC_HISTORY,
   createCalculatorStorage,
 } from './storage.js';
@@ -143,6 +144,14 @@ export function readStoredHighPrecision() {
 
 export function writeStoredHighPrecision(enabled) {
   return calculatorStorage.writePref(PREF_HIGH_PRECISION, enabled);
+}
+
+export function readStoredInfinityApp() {
+  return calculatorStorage.readPref(PREF_INFINITY_APP, false);
+}
+
+export function writeStoredInfinityApp(enabled) {
+  return calculatorStorage.writePref(PREF_INFINITY_APP, enabled);
 }
 
 export function createHistoryEntry({ rawAtoms, angleMode, expression, result, rawResult }) {

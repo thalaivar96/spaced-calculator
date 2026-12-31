@@ -3,13 +3,14 @@ import './styles.css';
 import { clearSession, readSession } from '@spaced/core/auth/client';
 import { createAuthView } from '@spaced/core/auth/view';
 import { formatSpacedTimestamp } from '@spaced/core/format';
-import { iconBackspace, iconHistory, iconSettings } from '@spaced/core/icons';
+import { iconBackspace, iconClose, iconHistory, iconSettings } from '@spaced/core/icons';
 import {
   detectIOS,
   detectStandalone,
   registerServiceWorker,
   watchInstallPrompt,
 } from '@spaced/core/pwa';
+import { INFINITY_MODES, mountInfinitySpace } from '@spaced/core/infinity-space';
 import { createHashRouter } from '@spaced/core/router';
 import { buildBrandMark, createAboutContent, createAppShell, mountSplash } from '@spaced/core/shell';
 import { applyTheme, readTheme } from '@spaced/core/theme';
@@ -24,6 +25,7 @@ import {
   syncHistoryFromFirestore,
   writeStoredHighPrecision,
   writeStoredHistory,
+  writeStoredInfinityApp,
   writeStoredSyncPref,
 } from './history.js';
 import {
@@ -32,6 +34,7 @@ import {
   computeExpressionFontSize,
   createInitialState,
   formatDisplayNumber,
+  parsePastedExpression,
   reduceCalculator,
 } from './math.js';
 
@@ -50,6 +53,7 @@ const state = {
   session: readSession(),
   route: 'calc',
   highPrecision: false,
+  infinityApp: false,
   calc: createInitialState('DEG', false),
   history: [],
   syncHistory: false,
@@ -69,6 +73,7 @@ let historyDirty = false;
 let historyClearedBeforeHydration = false;
 let syncPrefDirty = false;
 let hpDirty = false;
+let infinityAppDirty = false;
 let hydrationPromise = null;
 
 function setHistoryState(items, { isClear = false } = {}) {
@@ -102,16 +107,29 @@ function setHighPrecisionState(enabled) {
   return next;
 }
 
+function setInfinityAppState(enabled) {
+  const next = Boolean(enabled);
+  state.infinityApp = next;
+  if (!storageHydrated) {
+    infinityAppDirty = true;
+  }
+  writeStoredInfinityApp(next).catch(() => {});
+  return next;
+}
+
 let undoSnapshot = null;
 let readoutResizeObserver = null;
 let displayReadoutRef = null;
 let displayAreaRef = null;
 let displayExprRef = null;
 let angleBadgeRef = null;
+let hpBadgeRef = null;
 let sciCollapseRef = null;
 let sciGridRef = null;
 let calcShellRef = null;
 let lastRenderedRoute = null;
+let infinityInstance = null;
+let infinityHostEl = null;
 let keypadButtons = new Map();
 let sciButtons = new Map();
 
@@ -460,21 +478,42 @@ function renderCalcView() {
   displayArea.setAttribute('aria-label', 'Calculator display');
   displayAreaRef = displayArea;
 
-  // Subtle top-left badges: clickable DEG/RAD + optional HP indicator when High Precision is ON
+  // Subtle top-left badges: clickable DEG/RAD and clickable HP (40-digit high precision)
   const displayBadges = el('div', 'display-badges');
   const angleBadge = el('button', 'angle-badge mono', state.calc.angleMode || 'DEG');
   angleBadge.type = 'button';
   angleBadge.setAttribute('data-testid', 'angle-badge');
-  angleBadge.addEventListener('click', () => dispatchCalc({ type: 'TOGGLE_ANGLE_MODE' }));
+  angleBadge.addEventListener('click', (e) => {
+    if (e.detail > 0) e.currentTarget.blur();
+    dispatchCalc({ type: 'TOGGLE_ANGLE_MODE' });
+  });
   angleBadgeRef = angleBadge;
   displayBadges.appendChild(angleBadge);
 
-  if (state.highPrecision) {
-    const hpBadge = el('span', 'hp-badge mono', 'HP');
-    hpBadge.setAttribute('data-testid', 'hp-badge');
-    hpBadge.setAttribute('aria-label', 'High precision mode active');
-    displayBadges.appendChild(hpBadge);
-  }
+  const hpBadge = el('button', `hp-badge mono${state.highPrecision ? ' is-active' : ''}`, 'HP');
+  hpBadge.type = 'button';
+  hpBadge.setAttribute('data-testid', 'hp-badge');
+  hpBadge.setAttribute('aria-pressed', String(state.highPrecision));
+  hpBadge.setAttribute(
+    'aria-label',
+    state.highPrecision
+      ? 'High precision on, tap to turn off'
+      : 'High precision off, tap to turn on'
+  );
+  hpBadge.addEventListener('click', (e) => {
+    if (e.detail > 0) e.currentTarget.blur();
+    const next = setHighPrecisionState(!state.highPrecision);
+    hpBadge.classList.toggle('is-active', next);
+    hpBadge.setAttribute('aria-pressed', String(next));
+    hpBadge.setAttribute(
+      'aria-label',
+      next ? 'High precision on, tap to turn off' : 'High precision off, tap to turn on'
+    );
+    dispatchCalc({ type: 'SET_HIGH_PRECISION', enabled: next });
+    showToast(next ? 'HP on' : 'HP off', { regionEl: toastRegionEl });
+  });
+  hpBadgeRef = hpBadge;
+  displayBadges.appendChild(hpBadge);
   displayArea.appendChild(displayBadges);
 
   const expr = el('div', 'display-expression mono');
@@ -567,7 +606,8 @@ function renderCalcView() {
   displayArea.appendChild(readoutBtn);
   main.appendChild(displayArea);
 
-  // Quiet collapsible toggle bar for scientific panel
+  // Quiet toolbar strip: collapsible scientific panel toggle on left, ANS recall on right
+  const calcToolbar = el('div', 'calc-toolbar');
   const sciToggleBtn = el('button', `sci-toggle-btn mono${state.sciOpen ? ' is-open' : ''}`);
   sciToggleBtn.type = 'button';
   sciToggleBtn.setAttribute('data-testid', 'sci-toggle');
@@ -575,7 +615,8 @@ function renderCalcView() {
   sciToggleBtn.setAttribute('aria-label', state.sciOpen ? 'Hide scientific keys' : 'Show scientific keys');
   const toggleLabel = el('span', '', state.sciOpen ? 'SCI −' : 'SCI +');
   sciToggleBtn.appendChild(toggleLabel);
-  sciToggleBtn.addEventListener('click', () => {
+  sciToggleBtn.addEventListener('click', (e) => {
+    if (e.detail > 0) e.currentTarget.blur();
     state.sciOpen = !state.sciOpen;
     if (calcShellRef) calcShellRef.classList.toggle('is-sci-open', state.sciOpen);
     sciToggleBtn.classList.toggle('is-open', state.sciOpen);
@@ -586,7 +627,19 @@ function renderCalcView() {
     if (sciGridRef) sciGridRef.classList.toggle('is-open', state.sciOpen);
     requestAnimationFrame(updateReadoutFontSize);
   });
-  main.appendChild(sciToggleBtn);
+  calcToolbar.appendChild(sciToggleBtn);
+
+  const ansBtn = el('button', 'ans-btn mono', 'ANS');
+  ansBtn.type = 'button';
+  ansBtn.setAttribute('data-testid', 'ans-btn');
+  ansBtn.setAttribute('aria-label', 'Insert previous answer');
+  ansBtn.title = 'Insert last result';
+  ansBtn.addEventListener('click', (e) => {
+    if (e.detail > 0) e.currentTarget.blur();
+    dispatchCalc({ type: 'INSERT_ATOMS', atoms: ['Ans'] });
+  });
+  calcToolbar.appendChild(ansBtn);
+  main.appendChild(calcToolbar);
 
   // Pad area: holds collapsible scientific grid + 4x5 keypad (smoothly animates in portrait & desktop)
   const padArea = el('div', 'calc-pad-area');
@@ -811,7 +864,40 @@ function renderHistoryView() {
         });
         navigate('calc');
       });
+
+      const deleteBtn = el('button', 'history-delete-btn');
+      deleteBtn.type = 'button';
+      deleteBtn.setAttribute('data-testid', 'history-delete');
+      deleteBtn.setAttribute('aria-label', `Delete ${item.expression}`);
+      deleteBtn.title = 'Delete';
+      deleteBtn.appendChild(iconClose(15));
+      deleteBtn.addEventListener('click', () => {
+        undoSnapshot = [...state.history];
+        const nextItems = state.history.filter((entry) => entry.id !== item.id);
+        setHistoryState(nextItems, { isClear: nextItems.length === 0 });
+        if (state.session && state.syncHistory) {
+          pushHistoryToFirestore(state.session.username, nextItems).catch(() => {});
+        }
+        render();
+        showToast('Deleted', {
+          actionLabel: 'UNDO',
+          duration: 5000,
+          regionEl: toastRegionEl,
+          onAction: () => {
+            if (!undoSnapshot) return;
+            const restored = undoSnapshot;
+            undoSnapshot = null;
+            setHistoryState(restored);
+            if (state.session && state.syncHistory) {
+              pushHistoryToFirestore(state.session.username, state.history).catch(() => {});
+            }
+            if (state.route === 'history') render();
+          },
+        });
+      });
+
       li.appendChild(btn);
+      li.appendChild(deleteBtn);
       list.appendChild(li);
     }
     content.appendChild(list);
@@ -874,33 +960,33 @@ function renderAboutView() {
   syncGroup.appendChild(el('p', 'pref-note', 'Local only when off.'));
   extraPreferences.push(syncGroup);
 
-  // High Precision computing toggle (default OFF, stored locally)
-  const hpGroup = el('div', 'pref-row-group');
-  const hpRow = el('div', 'theme-toggle-row');
-  hpRow.appendChild(el('span', 'meta-key', 'HIGH PRECISION'));
+  // Full-app InfinitySpace halftone backdrop toggle (default OFF, stored locally in IndexedDB)
+  const infGroup = el('div', 'pref-row-group');
+  const infRow = el('div', 'theme-toggle-row');
+  infRow.appendChild(el('span', 'meta-key', 'INFINITY SPACE'));
 
-  const hpMeta = el('div', 'theme-toggle-meta');
-  const hpStateText = el('span', 'theme-toggle-state mono', state.highPrecision ? 'ON' : 'OFF');
-  hpMeta.appendChild(hpStateText);
+  const infMeta = el('div', 'theme-toggle-meta');
+  const infStateText = el('span', 'theme-toggle-state mono', state.infinityApp ? 'ON' : 'OFF');
+  infMeta.appendChild(infStateText);
 
-  const hpSwitch = el('button', 'switch');
-  hpSwitch.type = 'button';
-  hpSwitch.setAttribute('data-testid', 'hp-switch');
-  hpSwitch.setAttribute('role', 'switch');
-  hpSwitch.setAttribute('aria-checked', String(state.highPrecision));
-  hpSwitch.setAttribute('aria-label', 'Toggle high precision computing');
-  hpSwitch.appendChild(el('span', 'switch-thumb'));
-  hpSwitch.addEventListener('click', () => {
-    const next = setHighPrecisionState(!state.highPrecision);
-    state.calc = reduceCalculator(state.calc, { type: 'SET_HIGH_PRECISION', enabled: next });
-    hpStateText.textContent = next ? 'ON' : 'OFF';
-    hpSwitch.setAttribute('aria-checked', String(next));
+  const infSwitch = el('button', 'switch');
+  infSwitch.type = 'button';
+  infSwitch.setAttribute('data-testid', 'infinity-switch');
+  infSwitch.setAttribute('role', 'switch');
+  infSwitch.setAttribute('aria-checked', String(state.infinityApp));
+  infSwitch.setAttribute('aria-label', 'Toggle InfinitySpace backdrop across app');
+  infSwitch.appendChild(el('span', 'switch-thumb'));
+  infSwitch.addEventListener('click', () => {
+    const next = setInfinityAppState(!state.infinityApp);
+    infStateText.textContent = next ? 'ON' : 'OFF';
+    infSwitch.setAttribute('aria-checked', String(next));
+    syncInfinitySpace(next ? appEl : null);
   });
-  hpMeta.appendChild(hpSwitch);
-  hpRow.appendChild(hpMeta);
-  hpGroup.appendChild(hpRow);
-  hpGroup.appendChild(el('p', 'pref-note', '40-digit exact math when on.'));
-  extraPreferences.push(hpGroup);
+  infMeta.appendChild(infSwitch);
+  infRow.appendChild(infMeta);
+  infGroup.appendChild(infRow);
+  infGroup.appendChild(el('p', 'pref-note', 'Halftone canvas across app.'));
+  extraPreferences.push(infGroup);
 
   if (!state.isStandalone && (state.deferredInstallPrompt || state.isIOS)) {
     const installWrap = el('div', 'about-actions');
@@ -964,6 +1050,48 @@ function renderAboutView() {
 // =====================================================================
 // Main Render
 // =====================================================================
+function destroyInfinitySpace() {
+  if (infinityInstance) {
+    infinityInstance.destroy();
+    infinityInstance = null;
+    infinityHostEl = null;
+  }
+}
+
+function syncInfinitySpace(targetEl) {
+  if (!targetEl) {
+    destroyInfinitySpace();
+    return;
+  }
+  if (infinityInstance && infinityHostEl === targetEl) {
+    infinityInstance.redraw();
+    return;
+  }
+  destroyInfinitySpace();
+  infinityHostEl = targetEl;
+  infinityInstance = mountInfinitySpace({
+    mode: INFINITY_MODES.CANVAS,
+    shell: targetEl,
+  });
+}
+
+function clearAppContent({ preserveCanvas = false } = {}) {
+  let child = appEl.firstChild;
+  while (child) {
+    const next = child.nextSibling;
+    if (
+      preserveCanvas &&
+      child.nodeType === 1 &&
+      child.classList?.contains('infinity-backdrop-canvas')
+    ) {
+      child = next;
+      continue;
+    }
+    appEl.removeChild(child);
+    child = next;
+  }
+}
+
 function render() {
   if (readoutResizeObserver) {
     readoutResizeObserver.disconnect();
@@ -973,16 +1101,23 @@ function render() {
   displayExprRef = null;
   displayAreaRef = null;
   angleBadgeRef = null;
+  hpBadgeRef = null;
   sciCollapseRef = null;
   sciGridRef = null;
   calcShellRef = null;
 
+  const isSignedIn = Boolean(state.session);
+  const keepAppInfinity = Boolean(isSignedIn && state.infinityApp);
+
+  if (!keepAppInfinity && infinityHostEl === appEl) {
+    destroyInfinitySpace();
+  }
+
   const prevMain = lastRenderedRoute === state.route ? appEl.querySelector('.page-main') : null;
   const savedScrollTop = prevMain ? prevMain.scrollTop : 0;
 
-  clearChildren(appEl);
+  clearAppContent({ preserveCanvas: keepAppInfinity });
 
-  const isSignedIn = Boolean(state.session);
   const isCalc = Boolean(isSignedIn && state.route === 'calc');
   document.body.classList.toggle('is-app-view', isSignedIn);
   document.body.classList.toggle('is-calc-view', isCalc);
@@ -990,18 +1125,20 @@ function render() {
   lastRenderedRoute = isSignedIn ? state.route : 'auth';
 
   if (!state.session) {
-    appEl.appendChild(
-      createAuthView({
-        appVersion: APP_VERSION,
-        onAuthenticated: (session) => {
-          state.session = session;
-          navigate('calc');
-          refreshSyncPrefFromRtdb({ syncIfEnabled: true });
-        },
-      })
-    );
+    const authView = createAuthView({
+      appVersion: APP_VERSION,
+      onAuthenticated: (session) => {
+        state.session = session;
+        navigate('calc');
+        refreshSyncPrefFromRtdb({ syncIfEnabled: true });
+      },
+    });
+    appEl.appendChild(authView);
+    syncInfinitySpace(authView);
     return;
   }
+
+  syncInfinitySpace(keepAppInfinity ? appEl : null);
 
   if (state.route === 'history') {
     appEl.appendChild(renderHistoryView());
@@ -1134,11 +1271,28 @@ function onKeyDown(e) {
   }
 }
 
+function onPaste(e) {
+  if (!state.session || state.route !== 'calc') return;
+  const tag = e.target?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  const raw = e.clipboardData?.getData('text/plain') || '';
+  if (!raw.trim()) return;
+  e.preventDefault();
+  const parsed = parsePastedExpression(raw);
+  if (parsed.length === 0) {
+    showToast('Nothing to paste', { regionEl: toastRegionEl });
+    return;
+  }
+  dispatchCalc({ type: 'PASTE_EXPRESSION', atoms: parsed });
+  showToast('Pasted', { regionEl: toastRegionEl });
+}
+
 // =====================================================================
 // Boot & PWA Lifecycle
 // =====================================================================
 router.start();
 window.addEventListener('keydown', onKeyDown);
+window.addEventListener('paste', onPaste);
 window.addEventListener('resize', updateReadoutFontSize);
 
 watchInstallPrompt({
@@ -1198,7 +1352,29 @@ hydrationPromise = hydrateStorage()
         type: 'SET_HIGH_PRECISION',
         enabled: hydrated.highPrecision,
       });
-      if (state.route === 'about' || state.route === 'calc') shouldRender = true;
+      if (state.route === 'calc') {
+        if (hpBadgeRef) {
+          hpBadgeRef.classList.toggle('is-active', state.highPrecision);
+          hpBadgeRef.setAttribute('aria-pressed', String(state.highPrecision));
+          hpBadgeRef.setAttribute(
+            'aria-label',
+            state.highPrecision
+              ? 'High precision on, tap to turn off'
+              : 'High precision off, tap to turn on'
+          );
+        }
+        updateCalcDisplayDOM();
+      }
+    }
+
+    if (infinityAppDirty) {
+      writeStoredInfinityApp(state.infinityApp).catch(() => {});
+    } else if (state.infinityApp !== Boolean(hydrated.infinityApp)) {
+      state.infinityApp = Boolean(hydrated.infinityApp);
+      if (state.session) {
+        syncInfinitySpace(state.infinityApp ? appEl : null);
+        if (state.route === 'about') shouldRender = true;
+      }
     }
 
     if (shouldRender && state.session) {
@@ -1214,6 +1390,7 @@ hydrationPromise = hydrateStorage()
       history: state.history,
       syncHistory: state.syncHistory,
       highPrecision: state.highPrecision,
+      infinityApp: state.infinityApp,
     };
   });
 

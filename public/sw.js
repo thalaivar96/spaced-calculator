@@ -1,4 +1,4 @@
-const CACHE_NAME = 'spaced-calculator-v1.0.0-r13';
+const CACHE_NAME = 'spaced-calculator-v1.0.0-r15';
 const APP_SHELL = [
   './',
   './index.html',

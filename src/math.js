@@ -53,7 +53,7 @@ export const FUNC_TOKENS = new Set([
   'abs(',
 ]);
 
-export const CONST_TOKENS = new Set(['π', 'e']);
+export const CONST_TOKENS = new Set(['π', 'e', 'Ans']);
 
 const BINARY_OPS = new Set([
   OPERATORS.ADD,
@@ -518,7 +518,10 @@ function parseNumberLiteralToExact(raw, highPrecision = false) {
  * (plus 40-digit √, π, e, and up to 500! when highPrecision is enabled).
  * Returns { ok: true, value } | { ok: false, value: 'Undefined' } | null (incomplete / single literal).
  */
-export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true, highPrecision = false } = {}) {
+export function evaluateAtoms(
+  atoms,
+  { angleMode = 'DEG', requireOp = true, highPrecision = false, lastAnswer = '0' } = {}
+) {
   if (!Array.isArray(atoms) || atoms.length === 0) return null;
 
   const rawTokens = lexAtoms(atoms);
@@ -632,6 +635,9 @@ export function evaluateAtoms(atoms, { angleMode = 'DEG', requireOp = true, high
 
     if (t.type === 'const') {
       consume();
+      if (t.value === 'Ans') {
+        return normalizeNumberString(lastAnswer, highPrecision);
+      }
       if (highPrecision) {
         return t.value === 'π' ? HP_PI : HP_E;
       }
@@ -810,6 +816,12 @@ export function parseExpressionStringToAtoms(raw) {
       continue;
     }
 
+    if (s.slice(i, i + 3).toLowerCase() === 'ans') {
+      atoms.push('Ans');
+      i += 3;
+      continue;
+    }
+
     const ch = s[i];
     if (/[0-9.]/.test(ch)) {
       atoms.push(ch);
@@ -829,6 +841,77 @@ export function parseExpressionStringToAtoms(raw) {
     i += 1;
   }
   return atoms;
+}
+
+/**
+ * Smart clipboard paste parser: strips commas/spaces/currency symbols,
+ * normalizes unicode operators, brackets, scientific notation, and function names.
+ */
+export function parsePastedExpression(raw) {
+  if (raw === null || raw === undefined) return [];
+  let s = String(raw).trim();
+  if (!s) return [];
+
+  // Normalize unicode brackets, operators, dashes, whitespace, and currency markers.
+  s = s
+    .replace(/[\s,_$₹€£¥=]+/g, '')
+    .replace(/[–—−]/g, '-')
+    .replace(/[⋅·×]/g, '*')
+    .replace(/[⁄÷]/g, '/')
+    .replace(/[\[{]/g, '(')
+    .replace(/[\]}]/g, ')');
+
+  // Expand scientific literals like 1.5e-4 or 1e+12 into exact decimal-friendly forms.
+  s = s.replace(/(\d+(?:\.\d+)?)[eE]([+-]?\d+)/g, (_, mantissa, exp) => {
+    const cleanExp = exp.startsWith('+') ? exp.slice(1) : exp;
+    return cleanExp.startsWith('-')
+      ? `(${mantissa}*10^(${cleanExp}))`
+      : `(${mantissa}*10^${cleanExp})`;
+  });
+
+  // Normalize named aliases (case-insensitive) to canonical calculator tokens.
+  const aliases = [
+    [/arcsin\(|asin\(|sin\^-1\(|sin⁻¹\(/gi, 'sin⁻¹('],
+    [/arccos\(|acos\(|cos\^-1\(|cos⁻¹\(/gi, 'cos⁻¹('],
+    [/arctan\(|atan\(|tan\^-1\(|tan⁻¹\(/gi, 'tan⁻¹('],
+    [/sqrt\(/gi, '√('],
+    [/abs\(/gi, 'abs('],
+    [/sin\(/gi, 'sin('],
+    [/cos\(/gi, 'cos('],
+    [/tan\(/gi, 'tan('],
+    [/log\(/gi, 'log('],
+    [/ln\(/gi, 'ln('],
+    [/pi/gi, 'π'],
+  ];
+  for (const [pattern, repl] of aliases) {
+    s = s.replace(pattern, repl);
+  }
+
+  return parseExpressionStringToAtoms(s);
+}
+
+/**
+ * Expand `Ans` tokens into concrete numeric atoms so persisted history entries
+ * remain self-contained and re-evaluate identically across sessions/devices.
+ */
+function resolveAnsAtoms(atoms, lastAnswer, highPrecision = false) {
+  if (!atoms.includes('Ans')) return atoms;
+  const resolved = normalizeNumberString(lastAnswer, highPrecision);
+  const valAtoms = valueStringToAtoms(resolved, highPrecision);
+  const safeVal = valAtoms.length > 0 ? valAtoms : ['0'];
+  const out = [];
+  for (let i = 0; i < atoms.length; i += 1) {
+    if (atoms[i] !== 'Ans') {
+      out.push(atoms[i]);
+      continue;
+    }
+    if (resolved.startsWith('-') && i > 0) {
+      out.push('(', ...safeVal, ')');
+    } else {
+      out.push(...safeVal);
+    }
+  }
+  return out;
 }
 
 export function valueStringToAtoms(raw, highPrecision = false) {
@@ -936,7 +1019,8 @@ function detectTrailingBinary(atoms, highPrecision = false) {
 
 function buildStateFromAtoms(atoms, cursor, angleMode = 'DEG', highPrecision = false, extras = {}) {
   const safeCursor = Math.max(0, Math.min(atoms.length, cursor));
-  const evalResult = evaluateAtoms(atoms, { angleMode, requireOp: true, highPrecision });
+  const lastAnswer = extras.lastAnswer ?? '0';
+  const evalResult = evaluateAtoms(atoms, { angleMode, requireOp: true, highPrecision, lastAnswer });
   const expression = formatExpressionAtoms(atoms);
   const prevAtom = safeCursor > 0 ? atoms[safeCursor - 1] : null;
   const pendingOperator = prevAtom && isOperatorToken(prevAtom) ? prevAtom : null;
@@ -956,12 +1040,13 @@ function buildStateFromAtoms(atoms, cursor, angleMode = 'DEG', highPrecision = f
     error: Boolean(evalResult && !evalResult.ok),
     lastOperator: extras.lastOperator ?? null,
     lastOperand: extras.lastOperand ?? null,
+    lastAnswer,
     pendingOperator,
     historyEntry: null,
   };
 }
 
-export function createInitialState(angleMode = 'DEG', highPrecision = false) {
+export function createInitialState(angleMode = 'DEG', highPrecision = false, lastAnswer = '0') {
   return {
     atoms: [],
     cursor: 0,
@@ -974,6 +1059,7 @@ export function createInitialState(angleMode = 'DEG', highPrecision = false) {
     error: false,
     lastOperator: null,
     lastOperand: null,
+    lastAnswer: normalizeNumberString(lastAnswer, highPrecision),
     pendingOperator: null,
     historyEntry: null,
   };
@@ -985,28 +1071,34 @@ export function createInitialState(angleMode = 'DEG', highPrecision = false) {
 export function reduceCalculator(prevState, action) {
   const angleMode = prevState.angleMode || 'DEG';
   const highPrecision = Boolean(prevState.highPrecision);
+  const lastAnswer = typeof prevState.lastAnswer === 'string' && prevState.lastAnswer !== ERROR_UNDEFINED
+    ? prevState.lastAnswer
+    : '0';
   const { maxInputDigits } = getPrecisionProfile(highPrecision);
-  const base = { ...prevState, angleMode, highPrecision, historyEntry: null };
+  const base = { ...prevState, angleMode, highPrecision, lastAnswer, historyEntry: null };
+  const build = (atoms, cursor, mode = angleMode, hp = highPrecision, extras = {}) =>
+    buildStateFromAtoms(atoms, cursor, mode, hp, { lastAnswer, ...extras });
 
   if (action.type === 'CLEAR') {
-    return createInitialState(angleMode, highPrecision);
+    return createInitialState(angleMode, highPrecision, lastAnswer);
   }
 
   if (action.type === 'SET_HIGH_PRECISION') {
     const nextHp = Boolean(action.enabled);
     if (base.evaluated && base.atoms.length > 0) {
-      const re = evaluateAtoms(base.atoms, { angleMode, requireOp: true, highPrecision: nextHp });
+      const re = evaluateAtoms(base.atoms, { angleMode, requireOp: true, highPrecision: nextHp, lastAnswer });
       if (re) {
         return {
           ...base,
           highPrecision: nextHp,
           display: re.value,
           preview: re.value,
+          lastAnswer: re.ok ? re.value : lastAnswer,
           error: !re.ok,
         };
       }
     }
-    return buildStateFromAtoms(base.atoms, base.cursor, angleMode, nextHp);
+    return build(base.atoms, base.cursor, angleMode, nextHp);
   }
 
   if (action.type === 'TOGGLE_ANGLE_MODE') {
@@ -1014,27 +1106,28 @@ export function reduceCalculator(prevState, action) {
     if (base.evaluated) {
       // Re-evaluate completed expression in the new angle mode if it exists.
       if (base.atoms.length > 0) {
-        const re = evaluateAtoms(base.atoms, { angleMode: nextMode, requireOp: true, highPrecision });
+        const re = evaluateAtoms(base.atoms, { angleMode: nextMode, requireOp: true, highPrecision, lastAnswer });
         if (re) {
           return {
             ...base,
             angleMode: nextMode,
             display: re.value,
             preview: re.value,
+            lastAnswer: re.ok ? re.value : lastAnswer,
             error: !re.ok,
           };
         }
       }
       return { ...base, angleMode: nextMode };
     }
-    return buildStateFromAtoms(base.atoms, base.cursor, nextMode, highPrecision);
+    return build(base.atoms, base.cursor, nextMode, highPrecision);
   }
 
   if (action.type === 'SET_CURSOR') {
     const pos = Math.max(0, Math.min(base.atoms.length, Number(action.cursor) || 0));
     if (base.evaluated) {
       // Tapping inside a completed expression seamlessly re-enters live edit mode at that position!
-      return buildStateFromAtoms([...base.atoms], pos, angleMode, highPrecision);
+      return build([...base.atoms], pos, angleMode, highPrecision);
     }
     return {
       ...base,
@@ -1047,7 +1140,7 @@ export function reduceCalculator(prevState, action) {
     const delta = action.delta === -1 ? -1 : 1;
     if (base.evaluated) {
       const target = delta < 0 ? base.atoms.length : base.atoms.length;
-      return buildStateFromAtoms([...base.atoms], target, angleMode, highPrecision);
+      return build([...base.atoms], target, angleMode, highPrecision);
     }
     const nextPos = Math.max(0, Math.min(base.atoms.length, base.cursor + delta));
     return {
@@ -1060,7 +1153,7 @@ export function reduceCalculator(prevState, action) {
 
   if (action.type === 'LOAD_VALUE') {
     const val = normalizeNumberString(action.value, highPrecision);
-    if (val === ERROR_UNDEFINED) return createInitialState(angleMode, highPrecision);
+    if (val === ERROR_UNDEFINED) return createInitialState(angleMode, highPrecision, lastAnswer);
     const exprAtoms = action.atoms
       ? [...action.atoms]
       : action.expression
@@ -1078,6 +1171,7 @@ export function reduceCalculator(prevState, action) {
       error: false,
       lastOperator: null,
       lastOperand: null,
+      lastAnswer: val,
       pendingOperator: null,
       historyEntry: null,
     };
@@ -1088,8 +1182,28 @@ export function reduceCalculator(prevState, action) {
     const rawAtoms = Array.isArray(action.atoms) && action.atoms.length > 0
       ? [...action.atoms]
       : parseExpressionStringToAtoms(action.expression);
-    if (rawAtoms.length === 0) return createInitialState(nextMode, highPrecision);
-    return buildStateFromAtoms(rawAtoms, rawAtoms.length, nextMode, highPrecision);
+    if (rawAtoms.length === 0) return createInitialState(nextMode, highPrecision, lastAnswer);
+    return build(rawAtoms, rawAtoms.length, nextMode, highPrecision);
+  }
+
+  if (action.type === 'PASTE_EXPRESSION') {
+    const pasted = Array.isArray(action.atoms)
+      ? action.atoms.filter(Boolean)
+      : parsePastedExpression(action.text);
+    if (pasted.length === 0) return base;
+    if (base.evaluated) {
+      const startsWithOp = isOperatorToken(pasted[0]);
+      if (startsWithOp && !base.error) {
+        const resAtoms = valueStringToAtoms(base.display, highPrecision);
+        const prefix = resAtoms.length > 0 ? resAtoms : ['0'];
+        const nextAtoms = [...prefix, ...pasted];
+        return build(nextAtoms, nextAtoms.length, angleMode, highPrecision);
+      }
+      return build([...pasted], pasted.length, angleMode, highPrecision);
+    }
+    const atoms = [...base.atoms];
+    atoms.splice(base.cursor, 0, ...pasted);
+    return build(atoms, base.cursor + pasted.length, angleMode, highPrecision);
   }
 
   if (action.type === 'DIGIT') {
@@ -1097,7 +1211,7 @@ export function reduceCalculator(prevState, action) {
     if (!/^[0-9]$/.test(digit)) return base;
 
     if (base.evaluated) {
-      return buildStateFromAtoms(digit === '0' ? ['0'] : [digit], 1, angleMode, highPrecision);
+      return build(digit === '0' ? ['0'] : [digit], 1, angleMode, highPrecision);
     }
 
     const atoms = [...base.atoms];
@@ -1113,16 +1227,16 @@ export function reduceCalculator(prevState, action) {
       base.cursor === span.end
     ) {
       atoms[span.start] = digit;
-      return buildStateFromAtoms(atoms, span.start + 1, angleMode, highPrecision);
+      return build(atoms, span.start + 1, angleMode, highPrecision);
     }
 
     atoms.splice(base.cursor, 0, digit);
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
+    return build(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'DECIMAL') {
     if (base.evaluated) {
-      return buildStateFromAtoms(['0', '.'], 2, angleMode, highPrecision);
+      return build(['0', '.'], 2, angleMode, highPrecision);
     }
     const atoms = [...base.atoms];
     const span = findNumberSpanContaining(atoms, base.cursor);
@@ -1132,10 +1246,10 @@ export function reduceCalculator(prevState, action) {
     const prev = base.cursor > 0 ? atoms[base.cursor - 1] : null;
     if (!prev || !/^[0-9]$/.test(prev)) {
       atoms.splice(base.cursor, 0, '0', '.');
-      return buildStateFromAtoms(atoms, base.cursor + 2, angleMode, highPrecision);
+      return build(atoms, base.cursor + 2, angleMode, highPrecision);
     }
     atoms.splice(base.cursor, 0, '.');
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
+    return build(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'INSERT_ATOMS') {
@@ -1154,10 +1268,10 @@ export function reduceCalculator(prevState, action) {
         const safeRes = resAtoms.length > 0 ? resAtoms : ['0'];
         if (action.wrapResult === 'func') {
           const nextAtoms = [first, ...safeRes, ')'];
-          return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode, highPrecision);
+          return build(nextAtoms, nextAtoms.length, angleMode, highPrecision);
         }
       }
-      return buildStateFromAtoms([...insertList], insertList.length, angleMode, highPrecision);
+      return build([...insertList], insertList.length, angleMode, highPrecision);
     }
 
     const baseAtoms = shouldChainFromEvaluated
@@ -1172,7 +1286,7 @@ export function reduceCalculator(prevState, action) {
         prev && (isDigitOrDot(prev) || isConstToken(prev) || prev === ')' || prev === '!');
       const seq = hasValueBefore ? ['^', '(', '−', '1', ')'] : ['1', '÷', '('];
       baseAtoms.splice(cursorPos, 0, ...seq);
-      return buildStateFromAtoms(baseAtoms, cursorPos + seq.length, angleMode, highPrecision);
+      return build(baseAtoms, cursorPos + seq.length, angleMode, highPrecision);
     }
 
     // Avoid duplicate consecutive '!' or leading '!' with nothing before it.
@@ -1184,23 +1298,23 @@ export function reduceCalculator(prevState, action) {
     }
 
     baseAtoms.splice(cursorPos, 0, ...insertList);
-    return buildStateFromAtoms(baseAtoms, cursorPos + insertList.length, angleMode, highPrecision);
+    return build(baseAtoms, cursorPos + insertList.length, angleMode, highPrecision);
   }
 
   if (action.type === 'PAREN') {
     const p = action.paren;
     if (p !== '(' && p !== ')') return base;
     if (base.evaluated) {
-      return p === '(' ? buildStateFromAtoms(['('], 1, angleMode, highPrecision) : base;
+      return p === '(' ? build(['('], 1, angleMode, highPrecision) : base;
     }
     const atoms = [...base.atoms];
     atoms.splice(base.cursor, 0, p);
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
+    return build(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'BACKSPACE') {
     if (base.evaluated) {
-      return createInitialState(angleMode, highPrecision);
+      return createInitialState(angleMode, highPrecision, lastAnswer);
     }
     if (base.cursor <= 0 || base.atoms.length === 0) {
       return base;
@@ -1209,22 +1323,22 @@ export function reduceCalculator(prevState, action) {
     atoms.splice(base.cursor - 1, 1);
     const nextCursor = base.cursor - 1;
     if (atoms.length === 0) {
-      return createInitialState(angleMode, highPrecision);
+      return createInitialState(angleMode, highPrecision, lastAnswer);
     }
-    return buildStateFromAtoms(atoms, nextCursor, angleMode, highPrecision);
+    return build(atoms, nextCursor, angleMode, highPrecision);
   }
 
   if (action.type === 'NEGATE') {
     if (base.error && base.evaluated) {
-      return createInitialState(angleMode, highPrecision);
+      return createInitialState(angleMode, highPrecision, lastAnswer);
     }
     if (base.evaluated) {
       const next = negateValue(base.display);
       const nextAtoms = valueStringToAtoms(next, highPrecision);
-      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode, highPrecision);
+      return build(nextAtoms, nextAtoms.length, angleMode, highPrecision);
     }
     if (base.atoms.length === 0) {
-      return createInitialState(angleMode, highPrecision);
+      return createInitialState(angleMode, highPrecision, lastAnswer);
     }
 
     const atoms = [...base.atoms];
@@ -1242,29 +1356,29 @@ export function reduceCalculator(prevState, action) {
     ) {
       atoms.splice(span.end, 1);
       atoms.splice(beforeIdx - 1, 2);
-      return buildStateFromAtoms(atoms, base.cursor - 2, angleMode, highPrecision);
+      return build(atoms, base.cursor - 2, angleMode, highPrecision);
     }
     if (beforeIdx >= 0 && isUnaryMinusAt(atoms, beforeIdx)) {
       atoms.splice(beforeIdx, 1);
-      return buildStateFromAtoms(atoms, base.cursor - 1, angleMode, highPrecision);
+      return build(atoms, base.cursor - 1, angleMode, highPrecision);
     }
     if (beforeIdx >= 0 && isOperatorToken(atoms[beforeIdx])) {
       atoms.splice(span.end, 0, ')');
       atoms.splice(span.start, 0, '(', OPERATORS.SUB);
-      return buildStateFromAtoms(atoms, base.cursor + 3, angleMode, highPrecision);
+      return build(atoms, base.cursor + 3, angleMode, highPrecision);
     }
     atoms.splice(span.start, 0, OPERATORS.SUB);
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
+    return build(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'PERCENT') {
     if (base.error && base.evaluated) {
-      return createInitialState(angleMode, highPrecision);
+      return createInitialState(angleMode, highPrecision, lastAnswer);
     }
     if (base.evaluated) {
       const next = computePercent(base.display, null, null, highPrecision);
       const nextAtoms = valueStringToAtoms(next, highPrecision);
-      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode, highPrecision);
+      return build(nextAtoms, nextAtoms.length, angleMode, highPrecision);
     }
     const atoms = [...base.atoms];
     const span = findNumberSpanEndingAt(atoms, base.cursor);
@@ -1277,7 +1391,7 @@ export function reduceCalculator(prevState, action) {
     if (span.start >= 2 && (atoms[span.start - 1] === OPERATORS.ADD || atoms[span.start - 1] === OPERATORS.SUB)) {
       pendingOp = atoms[span.start - 1];
       const prefixAtoms = atoms.slice(0, span.start - 1);
-      const prefixEval = evaluateAtoms(prefixAtoms, { angleMode, requireOp: false, highPrecision });
+      const prefixEval = evaluateAtoms(prefixAtoms, { angleMode, requireOp: false, highPrecision, lastAnswer });
       if (prefixEval && prefixEval.ok) {
         pendingLeft = prefixEval.value;
       }
@@ -1287,7 +1401,7 @@ export function reduceCalculator(prevState, action) {
     const replacement = valueStringToAtoms(computed, highPrecision);
     const safeRepl = replacement.length > 0 ? replacement : ['0'];
     atoms.splice(span.start, span.end - span.start, ...safeRepl);
-    return buildStateFromAtoms(atoms, span.start + safeRepl.length, angleMode, highPrecision);
+    return build(atoms, span.start + safeRepl.length, angleMode, highPrecision);
   }
 
   if (action.type === 'OPERATOR') {
@@ -1299,15 +1413,15 @@ export function reduceCalculator(prevState, action) {
       const startAtoms = valueStringToAtoms(base.display, highPrecision);
       const prefix = startAtoms.length > 0 ? startAtoms : ['0'];
       const nextAtoms = [...prefix, nextOp];
-      return buildStateFromAtoms(nextAtoms, nextAtoms.length, angleMode, highPrecision);
+      return build(nextAtoms, nextAtoms.length, angleMode, highPrecision);
     }
 
     const atoms = [...base.atoms];
     if (atoms.length === 0) {
       if (nextOp === OPERATORS.SUB) {
-        return buildStateFromAtoms([OPERATORS.SUB], 1, angleMode, highPrecision);
+        return build([OPERATORS.SUB], 1, angleMode, highPrecision);
       }
-      return buildStateFromAtoms(['0', nextOp], 2, angleMode, highPrecision);
+      return build(['0', nextOp], 2, angleMode, highPrecision);
     }
 
     const prev = base.cursor > 0 ? atoms[base.cursor - 1] : null;
@@ -1316,16 +1430,16 @@ export function reduceCalculator(prevState, action) {
       (!prev || prev === '(' || isFuncToken(prev) || prev === OPERATORS.POW)
     ) {
       atoms.splice(base.cursor, 0, OPERATORS.SUB);
-      return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
+      return build(atoms, base.cursor + 1, angleMode, highPrecision);
     }
 
     if (prev && isOperatorToken(prev) && !(prev === OPERATORS.SUB && isUnaryMinusAt(atoms, base.cursor - 1))) {
       atoms[base.cursor - 1] = nextOp;
-      return buildStateFromAtoms(atoms, base.cursor, angleMode, highPrecision);
+      return build(atoms, base.cursor, angleMode, highPrecision);
     }
 
     atoms.splice(base.cursor, 0, nextOp);
-    return buildStateFromAtoms(atoms, base.cursor + 1, angleMode, highPrecision);
+    return build(atoms, base.cursor + 1, angleMode, highPrecision);
   }
 
   if (action.type === 'EQUALS') {
@@ -1342,7 +1456,7 @@ export function reduceCalculator(prevState, action) {
 
       if (res === ERROR_UNDEFINED) {
         return {
-          ...createInitialState(angleMode, highPrecision),
+          ...createInitialState(angleMode, highPrecision, lastAnswer),
           atoms: exprAtoms,
           cursor: exprAtoms.length,
           display: ERROR_UNDEFINED,
@@ -1365,6 +1479,7 @@ export function reduceCalculator(prevState, action) {
         error: false,
         lastOperator: base.lastOperator,
         lastOperand: base.lastOperand,
+        lastAnswer: res,
         pendingOperator: null,
         historyEntry: {
           expression: exprText,
@@ -1383,7 +1498,7 @@ export function reduceCalculator(prevState, action) {
     }
     if (cleanAtoms.length === 0) return base;
 
-    const evalResult = evaluateAtoms(cleanAtoms, { angleMode, requireOp: true, highPrecision });
+    const evalResult = evaluateAtoms(cleanAtoms, { angleMode, requireOp: true, highPrecision, lastAnswer });
     if (!evalResult) return base;
 
     const exprText = formatExpressionAtoms(cleanAtoms);
@@ -1391,7 +1506,7 @@ export function reduceCalculator(prevState, action) {
 
     if (!evalResult.ok) {
       return {
-        ...createInitialState(angleMode, highPrecision),
+        ...createInitialState(angleMode, highPrecision, lastAnswer),
         atoms: cleanAtoms,
         cursor: cleanAtoms.length,
         display: ERROR_UNDEFINED,
@@ -1401,6 +1516,9 @@ export function reduceCalculator(prevState, action) {
         error: true,
       };
     }
+
+    const historyAtoms = resolveAnsAtoms(cleanAtoms, lastAnswer, highPrecision);
+    const historyExpr = formatExpressionAtoms(historyAtoms);
 
     return {
       atoms: cleanAtoms,
@@ -1414,10 +1532,11 @@ export function reduceCalculator(prevState, action) {
       error: false,
       lastOperator: trailing?.op ?? null,
       lastOperand: trailing?.operand ?? null,
+      lastAnswer: evalResult.value,
       pendingOperator: null,
       historyEntry: {
-        expression: exprText,
-        rawAtoms: cleanAtoms,
+        expression: historyExpr,
+        rawAtoms: historyAtoms,
         angleMode,
         result: formatDisplayNumber(evalResult.value, { highPrecision }),
         rawResult: evalResult.value,

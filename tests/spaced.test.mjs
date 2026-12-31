@@ -13,6 +13,7 @@ import {
   decimalMul,
   decimalSub,
   formatDisplayNumber,
+  parsePastedExpression,
   reduceCalculator,
 } from '../src/math.js';
 import {
@@ -52,6 +53,7 @@ import {
   LEGACY_SYNC_PREF_KEY,
   PREFS_STORE,
   PREF_HIGH_PRECISION,
+  PREF_INFINITY_APP,
   PREF_SYNC_HISTORY,
   createCalculatorStorage,
 } from '../src/storage.js';
@@ -977,6 +979,7 @@ test('IndexedDB storage migrates history and prefs once, enforces 50-item cap, a
   assert.equal(hydrated.history[0].id, 'legacy-59');
   assert.equal(hydrated.syncHistory, true);
   assert.equal(hydrated.highPrecision, true);
+  assert.equal(hydrated.infinityApp, false);
 
   // Legacy calculator keys removed strictly after commit; global SPACED keys untouched
   assert.equal(fakeStorage.getItem(LEGACY_HISTORY_KEY), null);
@@ -988,6 +991,7 @@ test('IndexedDB storage migrates history and prefs once, enforces 50-item cap, a
   // Verify persistence directly inside IndexedDB on a fresh repo instance
   await repo.writePref(PREF_SYNC_HISTORY, false);
   await repo.writePref(PREF_HIGH_PRECISION, true);
+  await repo.writePref(PREF_INFINITY_APP, true);
   const newest = {
     id: 'new-1',
     rawAtoms: ['9', '×', '9'],
@@ -1008,6 +1012,7 @@ test('IndexedDB storage migrates history and prefs once, enforces 50-item cap, a
   assert.equal(hydrated2.history[0].result, '81');
   assert.equal(hydrated2.syncHistory, false);
   assert.equal(hydrated2.highPrecision, true);
+  assert.equal(hydrated2.infinityApp, true);
 });
 
 test('IndexedDB migration preserves legacy localStorage keys if write transaction aborts and falls back gracefully when unavailable', async () => {
@@ -1080,6 +1085,95 @@ test('Firestore history sync persists merged entries through async persistHistor
   assert.equal(res.ok, true);
   assert.equal(persistedSnapshots.length, 1);
   assert.equal(persistedSnapshots[0][0].result, '5');
+});
+
+test('Ans token recalls last result across AC and resolves concretely in saved history entries', () => {
+  let s = applyActions([
+    { type: 'DIGIT', digit: '2' },
+    { type: 'DIGIT', digit: '0' },
+    { type: 'OPERATOR', operator: '+' },
+    { type: 'DIGIT', digit: '5' },
+    { type: 'EQUALS' },
+  ]);
+  assert.equal(s.lastAnswer, '25');
+
+  // AC preserves lastAnswer
+  s = reduceCalculator(s, { type: 'CLEAR' });
+  assert.equal(s.lastAnswer, '25');
+
+  // √(Ans) + 12 = 17, history entry saves concrete 25 so remote hydration matches
+  for (const a of [
+    { type: 'INSERT_ATOMS', atoms: ['√('] },
+    { type: 'INSERT_ATOMS', atoms: ['Ans'] },
+    { type: 'PAREN', paren: ')' },
+    { type: 'OPERATOR', operator: '+' },
+    { type: 'DIGIT', digit: '1' },
+    { type: 'DIGIT', digit: '2' },
+  ]) {
+    s = reduceCalculator(s, a);
+  }
+  assert.equal(s.expression, '√(Ans) + 12');
+  assert.equal(s.preview, '17');
+
+  const done = reduceCalculator(s, { type: 'EQUALS' });
+  assert.equal(done.display, '17');
+  assert.equal(done.lastAnswer, '17');
+  assert.equal(done.historyEntry?.rawAtoms.includes('Ans'), false);
+  assert.equal(done.historyEntry?.expression, '√(25) + 12');
+  const rehydrated = hydrateHistoryEntry({
+    id: 'ans-hist',
+    rawAtoms: done.historyEntry.rawAtoms,
+    angleMode: 'DEG',
+    timestamp: '2026-12-31T10:00:00.000Z',
+  });
+  assert.equal(rehydrated?.result, '17');
+
+  // Negative lastAnswer wraps cleanly in saved history
+  const neg = applyActions([
+    { type: 'DIGIT', digit: '3' },
+    { type: 'OPERATOR', operator: '−' },
+    { type: 'DIGIT', digit: '8' },
+    { type: 'EQUALS' },
+    { type: 'DIGIT', digit: '1' },
+    { type: 'DIGIT', digit: '0' },
+    { type: 'OPERATOR', operator: '+' },
+    { type: 'INSERT_ATOMS', atoms: ['Ans'] },
+    { type: 'EQUALS' },
+  ]);
+  assert.equal(neg.display, '5');
+  assert.equal(neg.historyEntry?.expression, '10 + (−5)');
+});
+
+test('smart clipboard paste normalizes formatting, operators, functions, and scientific notation', () => {
+  const atoms = parsePastedExpression(' (₹1,250.50 * 2) - [500 / 2] + sqrt(9) ');
+  const s = reduceCalculator(createInitialState(), { type: 'PASTE_EXPRESSION', atoms });
+  assert.equal(s.preview, '2254');
+
+  const sci = reduceCalculator(createInitialState(), {
+    type: 'PASTE_EXPRESSION',
+    text: '1.5e-2 * 100',
+  });
+  assert.equal(sci.preview, '1.5');
+
+  const trig = reduceCalculator(createInitialState(), {
+    type: 'PASTE_EXPRESSION',
+    text: 'asin(0.5) + cos(0)',
+  });
+  assert.equal(trig.preview, '31');
+
+  // Pasting an operator expression right after "=" chains from previous result
+  const eq = reduceCalculator(
+    applyActions([
+      { type: 'DIGIT', digit: '1' },
+      { type: 'DIGIT', digit: '0' },
+      { type: 'OPERATOR', operator: '+' },
+      { type: 'DIGIT', digit: '5' },
+      { type: 'EQUALS' },
+    ]),
+    { type: 'PASTE_EXPRESSION', text: ' * 3' },
+  );
+  assert.equal(eq.expression, '15 × 3');
+  assert.equal(eq.preview, '45');
 });
 
 

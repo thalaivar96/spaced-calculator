@@ -14,6 +14,7 @@ export const LEGACY_HIGH_PRECISION_KEY = 'spaced:calculator:highPrecision';
 
 export const PREF_SYNC_HISTORY = 'syncHistory';
 export const PREF_HIGH_PRECISION = 'highPrecision';
+export const PREF_INFINITY_APP = 'infinityApp';
 
 function getIndexedDB(override) {
   if (override !== undefined) return override;
@@ -178,6 +179,7 @@ export function createCalculatorStorage({
       history: legacyHist.exists ? normalizeHistory(parseLegacyHistory(legacyHist.raw)) : [],
       syncHistory: legacySync.exists ? legacySync.raw === 'true' : false,
       highPrecision: legacyHp.exists ? legacyHp.raw === 'true' : false,
+      infinityApp: false,
     };
   }
 
@@ -217,6 +219,7 @@ export function createCalculatorStorage({
 
     const hasSyncInIdb = existingPrefsMap.has(PREF_SYNC_HISTORY);
     const hasHpInIdb = existingPrefsMap.has(PREF_HIGH_PRECISION);
+    const hasInfinityInIdb = existingPrefsMap.has(PREF_INFINITY_APP);
 
     const nextSyncHistory = hasSyncInIdb
       ? Boolean(existingPrefsMap.get(PREF_SYNC_HISTORY))
@@ -229,6 +232,10 @@ export function createCalculatorStorage({
       : legacyHp.exists
         ? legacyHp.raw === 'true'
         : false;
+
+    const nextInfinityApp = hasInfinityInIdb
+      ? Boolean(existingPrefsMap.get(PREF_INFINITY_APP))
+      : false;
 
     const keysToRemove = [];
     const shouldWriteHistory = legacyHist.exists;
@@ -284,6 +291,7 @@ export function createCalculatorStorage({
           history: mergedHistory,
           syncHistory: nextSyncHistory,
           highPrecision: nextHighPrecision,
+          infinityApp: nextInfinityApp,
         };
       }
     } else if (keysToRemove.length > 0) {
@@ -298,6 +306,7 @@ export function createCalculatorStorage({
       history: mergedHistory,
       syncHistory: nextSyncHistory,
       highPrecision: nextHighPrecision,
+      infinityApp: nextInfinityApp,
     };
   }
 

@@ -2,11 +2,51 @@
 /* Zero gradients, zero drop shadows, zero neon/glow, zero emojis. */
 
 @import '@spaced/core/css';
+@import '@spaced/core/infinity-space/css';
 
 :root,
 html[data-theme='dark'],
 html[data-theme='light'] {
   --text-tertiary: var(--text-muted);
+}
+
+/* Keep the auth card cleanly above the opt-in InfinitySpace halftone canvas */
+.auth-screen[data-infinity-space='canvas'] .auth-card {
+  position: relative;
+  z-index: 1;
+}
+
+/* Optional full-app InfinitySpace-canvas backdrop (toggled from Settings) */
+.app-root[data-infinity-space='canvas'] > .infinity-backdrop-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  z-index: 0;
+}
+
+.app-root[data-infinity-space='canvas'] > .shell {
+  position: relative;
+  z-index: 1;
+  background-color: rgba(14, 14, 14, 0.42);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
+html[data-theme='light'] .app-root[data-infinity-space='canvas'] > .shell {
+  background-color: rgba(244, 244, 244, 0.52);
+}
+
+.app-root[data-infinity-space='canvas'] > .shell .top-header {
+  background-color: rgba(14, 14, 14, 0.72);
+}
+
+html[data-theme='light'] .app-root[data-infinity-space='canvas'] > .shell .top-header {
+  background-color: rgba(244, 244, 244, 0.78);
+}
+
+.app-root[data-infinity-space='canvas'] > .shell .page-main {
+  background-color: transparent;
 }
 
 /* =====================================================================
@@ -82,13 +122,26 @@ body.is-calc-view {
 }
 
 .hp-badge {
-  padding: 2px 5px;
+  padding: 2px 6px;
   border-radius: 5px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.08em;
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
+  background: transparent;
+  transition: color 90ms ease, background-color 90ms ease, border-color 90ms ease;
+}
+
+.hp-badge:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+}
+
+.hp-badge.is-active {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
 }
 
 .display-expression {
@@ -227,14 +280,22 @@ body.is-calc-view {
   display: none;
 }
 
-/* Quiet toggle strip for collapsible scientific drawer */
-.sci-toggle-btn {
-  align-self: flex-start;
+/* Quiet toolbar strip above keypad: SCI toggle on left, ANS recall on right */
+.calc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 2px 6px;
+  flex: 0 0 auto;
+}
+
+.sci-toggle-btn,
+.ans-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  margin: 0 0 6px 2px;
   border-radius: 6px;
   font-size: 11px;
   letter-spacing: 0.09em;
@@ -244,9 +305,14 @@ body.is-calc-view {
 }
 
 .sci-toggle-btn:hover,
-.sci-toggle-btn.is-open {
+.sci-toggle-btn.is-open,
+.ans-btn:hover {
   color: var(--text-primary);
   background-color: var(--bg-surface);
+}
+
+.ans-btn {
+  margin-left: auto;
 }
 
 /* Pad container holds scientific grid + 4x5 keypad */
@@ -613,6 +679,10 @@ body.is-calc-view {
     padding: 2px 2px;
   }
 
+  .calc-toolbar {
+    margin: 0 2px 4px;
+  }
+
   .sci-toggle-btn {
     display: none;
   }
@@ -696,16 +766,19 @@ body.is-calc-view {
 }
 
 .history-row {
+  display: flex;
+  align-items: stretch;
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .history-item-btn {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
-  padding: 16px 6px;
+  padding: 16px 8px 16px 6px;
   text-align: right;
   transition: background-color 90ms ease;
 }
@@ -715,6 +788,24 @@ body.is-calc-view {
 }
 
 .history-item-btn:active {
+  background-color: var(--bg-surface-hover);
+}
+
+.history-delete-btn {
+  flex: 0 0 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: color 90ms ease, background-color 90ms ease;
+}
+
+.history-delete-btn:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+}
+
+.history-delete-btn:active {
   background-color: var(--bg-surface-hover);
 }
 
